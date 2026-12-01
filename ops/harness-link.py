@@ -1,4 +1,5 @@
 """Outbound, device-scoped Narae Bird status connector; never proxies HTTP."""
+import importlib.util
 import json
 import sys
 import time
@@ -18,6 +19,18 @@ def healthy(port, path):
         return False
 
 
+def load_desktop(cfg):
+    if sys.platform != 'win32' or cfg.get('control') is not True:
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location('harness_desktop', Path(__file__).with_name('harness-desktop.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.Desktop()
+    except (ImportError, OSError):
+        return None
+
+
 def main(auth):
     delay = 1
     while True:
@@ -28,14 +41,30 @@ def main(auth):
             hello = json.loads(ws.recv())
             if hello != {'t': 'registered', 'id': cfg['id']}:
                 raise RuntimeError('wrong registration')
+            desktop = load_desktop(cfg)
+            if desktop:
+                ws.send('{"t":"desktop-ready"}')
             delay = 1
             while True:
                 m = json.loads(ws.recv())
-                if m.get('t') != 'check' or not isinstance(m.get('nonce'), str):
+                op, nonce = m.get('t'), m.get('nonce')
+                if op not in {'check', 'screen', 'input'} or not isinstance(nonce, str) or len(nonce)!=36:
                     raise RuntimeError('invalid message')
-                ws.send(json.dumps({'t': 'check-result', 'nonce': m['nonce'], 'studio': healthy(cfg['port'], '/'), 'desktop': sys.platform == 'win32' and healthy(8090, '/ping')}))
+                result = {'t':op+'-result','nonce':nonce}
+                if op == 'check':
+                    result.update(studio=healthy(cfg['port'], '/'), desktop=sys.platform == 'win32' and healthy(8090, '/ping'))
+                else:
+                    try:
+                        if not desktop: raise RuntimeError('desktop disabled')
+                        if op == 'screen': result.update(desktop.frame())
+                        else: desktop.input(m.get('action'))
+                        result['ok'] = True
+                    except Exception:
+                        result['ok'] = False
+                ws.send(json.dumps(result))
         except Exception as exc:
-            print(f'Bird link disconnected: {type(exc).__name__}', flush=True)
+            if sys.stdout:
+                print(f'Bird link disconnected: {type(exc).__name__}', flush=True)
         finally:
             if ws:
                 ws.close()

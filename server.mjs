@@ -9,6 +9,7 @@ import {openStore,passwordHash} from './store.mjs';
 import {Bird} from './bird.mjs';
 import {Tunnels} from './tunnels.mjs';
 import {HarnessLinks} from './harness-links.mjs';
+import {cleanInput} from './harness-control.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),exec=promisify(execFile);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const error=(status,message)=>Object.assign(Error(message),{status});
@@ -55,6 +56,19 @@ export async function createApp(options={}){
    const hm=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/check$/);
    if(req.method==='POST'&&hm){const d=store.harness(hm[1]);if(!d||d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');const status=await harness.check(d.id);if(!status)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,status);}
    if(path==='/domain/api/sites'&&req.method==='POST'){const b=await body(req);const result=await mutate(()=>{if(store.sites(a.id).length>=30)throw error(429,'계정별 사이트는 30개까지 지원합니다.');const s=siteInput(b,a),id=randomUUID(),now=Date.now();store.db.prepare('INSERT INTO sites(id,owner,slug,title,content,kind,device,published,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,a.id,s.slug,s.title,s.content,s.kind,s.device,s.published,now,now);return store.site(id,a.id);});return json(res,201,result);}
+   const desktop=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/(screen|input)$/);
+   if(req.method==='POST'&&desktop){
+    const [,id,op]=desktop,d=store.harness(id);if(!d||d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');
+    if(!store.controlAllowed(id))throw error(403,'이 기기의 화면 제어는 활성화되지 않았습니다.');
+    let result;
+    if(op==='screen')result=await harness.screen(id,a.hash);
+    else {const b=await body(req),action=cleanInput(b);if(!action)throw error(400,'지원하지 않는 입력입니다.');if(!store.authenticate(a.rawToken))throw error(401,'관리자 세션이 만료되었습니다.');result=await harness.input(id,a.hash,b.view,action);}
+    if(!store.authenticate(a.rawToken))throw error(401,'관리자 세션이 만료되었습니다.');
+    if(result?.stale)throw error(409,'화면을 다시 불러온 후 입력해 주세요.');
+    if(result?.busy)throw error(429,'이전 화면 또는 입력을 아직 처리하고 있습니다.');
+    if(!result)throw error(503,'Windows 화면 연결을 확인해 주세요.');
+    return json(res,200,result);
+   }
    const sm=path.match(/^\/domain\/api\/sites\/([-a-f0-9]+)$/);
    if(sm&&['PUT','DELETE'].includes(req.method)){const b=await body(req);const result=await mutate(()=>{const old=store.site(sm[1],a.id);if(!old)throw error(404,'사이트를 찾지 못했습니다.');if(b.revision!==old.revision)throw error(409,'다른 기기에서 변경되었습니다. 목록을 새로고침해 주세요.');if(req.method==='DELETE'){store.db.prepare('DELETE FROM sites WHERE id=? AND owner=?').run(old.id,a.id);return {ok:true};}const s=siteInput(b,a,old);store.db.prepare('UPDATE sites SET slug=?,title=?,content=?,kind=?,device=?,published=?,revision=revision+1,updated_at=? WHERE id=? AND owner=?').run(s.slug,s.title,s.content,s.kind,s.device,s.published,Date.now(),old.id,a.id);return store.site(old.id,a.id);});return json(res,200,result);}
    if(path==='/domain/api/bird'&&req.method==='GET')return json(res,200,{offers:bird.list(a.id)});

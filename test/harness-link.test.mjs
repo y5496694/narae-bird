@@ -31,11 +31,31 @@ test('harness credentials are device-only; owner-only catalog, CSRF, live checks
  }
  const ws=connect('harness/connect',token);t.after(()=>ws.terminate());
  const [registered]=await once(ws,'message');assert.deepEqual(JSON.parse(registered),{t:'registered',id:'hn-mini'});
- ws.on('message',raw=>{const m=JSON.parse(raw);assert.equal(m.t,'check');ws.send(JSON.stringify({t:'check-result',nonce:m.nonce,studio:true,desktop:false,extra:'not forwarded'}));});
+ const seen=[];const jpeg=Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(23),Buffer.from([255,217])]).toString('base64');
+ ws.on('message',raw=>{const m=JSON.parse(raw);seen.push(m);const result=m.t==='check'?{studio:true,desktop:false,extra:'not forwarded'}:m.t==='screen'?{ok:true,jpeg,width:320,height:240}:{ok:true};ws.send(JSON.stringify({t:m.t+'-result',nonce:m.nonce,...result}));});
  const cat=(await (await get('catalog',owner.token)).json());assert.deepEqual(cat.harness,[{id:'hn-mini',label:'미니PC',port:8091,online:true}]);assert.deepEqual(cat.devices,[]);
  assert.deepEqual((await (await get('catalog',other.token)).json()).harness,[]);
  const checked=await get(check,null,{method:'POST',headers:{Cookie:'aiedue_admin_qa='+owner.token,Origin:origin,'X-CSRF-Token':owner.csrf}});
  assert.deepEqual(await checked.json(),{id:'hn-mini',studio:true,desktop:false});
+ const screen='harness/hn-mini/screen',input='harness/hn-mini/input';
+ const post=(path,credential,b={})=>get(path,credential,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+ assert.equal((await post(screen,owner.token)).status,403);
+ assert.equal((await post(screen,token)).status,401);
+ assert.equal((await post(screen,other.token)).status,404);
+ app.store.db.prepare('INSERT INTO harness_controls VALUES(?)').run('hn-mini');
+ assert.equal((await post(screen,owner.token)).status,503);
+ ws.send(JSON.stringify({t:'desktop-ready'}));
+ for(let i=0;i<30;i++){const b=await (await get('catalog',owner.token)).json();if(b.harness[0].control)break;await new Promise(r=>setTimeout(r,20));}
+ assert.equal((await get(screen,null,{method:'POST',headers:{Cookie:'aiedue_admin_qa='+owner.token,Origin:origin}})).status,403);
+ const result=await post(screen,owner.token);assert.equal(result.status,200);assert.equal(result.headers.get('cache-control'),'no-store');const frame=await result.json();assert.equal(frame.jpeg,jpeg);
+ const action={view:frame.view,kind:'pointer',x:10,y:20,button:'left'};
+ const anotherSession=app.store.session('owner');assert.equal((await post(input,anotherSession.token,action)).status,409);
+ assert.equal((await post(input,owner.token,{...action,command:'not allowed'})).status,400);
+ assert.equal((await post(input,owner.token,{...action,x:-1})).status,400);
+ assert.equal((await post(input,other.token,action)).status,404);
+ assert.equal((await post(input,owner.token,action)).status,200);
+ assert.deepEqual(seen.at(-1).action,{kind:'pointer',x:10,y:20,button:'left'});
  app.store.db.prepare('DELETE FROM harness_devices WHERE id=?').run('hn-mini');
+ assert.equal((await post(input,owner.token,action)).status,404);
  assert.equal((await get(check,owner.token,{method:'POST'})).status,404);
 });
