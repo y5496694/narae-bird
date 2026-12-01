@@ -13,7 +13,8 @@ export function openStore(file){
  CREATE TABLE IF NOT EXISTS admins(id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, admin_id TEXT NOT NULL REFERENCES admins(id), csrf TEXT NOT NULL, expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS sites(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES admins(id),slug TEXT UNIQUE NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,kind TEXT NOT NULL,device TEXT NOT NULL DEFAULT '',published INTEGER NOT NULL DEFAULT 1,revision INTEGER NOT NULL DEFAULT 1,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
- CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(admin_id);`);
+ CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(admin_id);
+ CREATE TABLE IF NOT EXISTS harness_devices(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES admins(id),label TEXT NOT NULL,port INTEGER NOT NULL,hash TEXT UNIQUE NOT NULL,created_at INTEGER NOT NULL);`);
  return {
   db,
   async addAdmin(id,password){if(!/^[a-zA-Z0-9@._-]{3,100}$/.test(id))throw Error('Invalid admin ID');if(String(password).length<6)throw Error('Password must have at least 6 characters');db.prepare('INSERT INTO admins(id,password_hash,created_at) VALUES(?,?,?)').run(id,await passwordHash(password),Date.now());},
@@ -22,6 +23,14 @@ export function openStore(file){
   session(id){const token=randomBytes(32).toString('base64url'),csrf=randomBytes(24).toString('base64url');db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').run(digest(token),id,csrf,Date.now()+30*86400_000);return {token,csrf,id};},
   authenticate(token){if(!token)return null;return db.prepare('SELECT s.*,a.id FROM sessions s JOIN admins a ON a.id=s.admin_id WHERE s.hash=? AND s.expires>? AND a.enabled=1').get(digest(token),Date.now());},
   revoke(token){db.prepare('DELETE FROM sessions WHERE hash=?').run(digest(token));},
+  enrollHarness(owner,id,label,port){
+   if(!/^hn-[a-z0-9-]{3,56}$/.test(id)||typeof label!=='string'||!label||label.length>60||!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid device enrollment');
+   if(!db.prepare('SELECT 1 FROM admins WHERE id=? AND enabled=1').get(owner))throw Error('Enabled owner account required');
+   const token=randomBytes(32).toString('base64url');
+   db.prepare('INSERT INTO harness_devices(id,owner,label,port,hash,created_at) VALUES(?,?,?,?,?,?)').run(id,owner,label,port,digest(token),Date.now());return token;
+  },
+  harness(id){return db.prepare('SELECT id,owner,label,port FROM harness_devices WHERE id=?').get(id);},
+  harnessActor(token){if(!token||!/^[A-Za-z0-9_-]{43}$/.test(token))return null;const device=db.prepare('SELECT d.id,d.owner,d.label,d.port FROM harness_devices d JOIN admins a ON a.id=d.owner AND a.enabled=1 WHERE d.hash=?').get(digest(token));return device?{id:device.owner,device,rawToken:token}:null;},
   sites(owner){return db.prepare('SELECT * FROM sites WHERE owner=? ORDER BY created_at DESC').all(owner);},
   published(){return db.prepare('SELECT slug,title,content,kind FROM sites WHERE published=1 ORDER BY created_at').all();},
   site(id,owner){return db.prepare('SELECT * FROM sites WHERE id=? AND owner=?').get(id,owner);},
