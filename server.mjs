@@ -21,6 +21,13 @@ export async function createApp(options={}){
  const sync=process.env.DYNAMIC_FALLBACK==='1'?async()=>{}:options.sync|| (process.env.ROUTE_SYNC?async()=>{await exec('/usr/bin/python3',[process.env.ROUTE_SYNC],{timeout:30000,maxBuffer:256000});}:async()=>{});
  const attempts=new Map();let queue=Promise.resolve();let tunnels;
  function catalog(){try{return JSON.parse(readFileSync(catalogFile,'utf8'));}catch{return [{path:'/korean/',title:'에이두 국어'},{path:'/server',title:'에이두 크래프트'}];}}
+ function ownedCatalog(id){
+  let assigned;try{assigned=JSON.parse(readFileSync(options.ownershipFile||join(data,'domain-owners.json'),'utf8'));}catch{assigned={};}
+  return catalog().filter(x=>typeof x.path==='string' && /^\/(?![\/\\])/.test(x.path) && !x.path.includes('\\')).flatMap(({path,title,landing,owner})=>{
+   const binding=Object.hasOwn(assigned||{},path)?assigned[path]:null;
+   return String(binding?.owner||owner||'').toLowerCase()===id?[{path,title:binding?.title||title,landing:binding?.landing??!!landing}]:[];
+  });
+ }
  function reserved(){return new Set(['domain','bird','db-api','db-admin','db-cloud','admin','api','login','logout','assets','favicon.ico','robots.txt','landing','health','narae','sites',...catalog().map(x=>x.path.split('/').filter(Boolean)[0])]);}
  function authenticate(req){const bearer=String(req.headers.authorization||'').match(/^Bearer (.+)$/);const rawToken=bearer?.[1]||String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.slice(cookieName.length+1);const a=store.authenticate(rawToken);return a?{...a,rawToken,bearer:!!bearer}:null;}
  function json(res,status,obj){res.writeHead(status,{'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(obj));}
@@ -32,7 +39,7 @@ export async function createApp(options={}){
  async function handle(req,res){try{
   const url=new URL(req.url,'http://localhost'),path=url.pathname;
   if(req.method==='GET'&&path==='/domain/api/health')return json(res,200,{ok:true,service:'aiedue-domain-bird',fileStorage:false});
-  if(req.method==='GET'&&path==='/domain/api/public/sites')return json(res,200,{sites:store.published(),existing:catalog().filter(x=>x.landing)});
+  if(req.method==='GET'&&['/domain/api/landing','/domain/api/public/sites'].includes(path)){const a=requireActor(req);return json(res,200,{sites:store.sites(a.id).filter(x=>x.published).map(({slug,title,kind})=>({slug,title,kind})),existing:ownedCatalog(a.id).filter(x=>x.landing)});}
   if(req.method==='POST'&&path==='/domain/api/login'){
    if(req.headers.origin&&req.headers.origin!==origin)throw error(403,'요청 출처가 올바르지 않습니다.');const b=await body(req);const id=String(b.id||'').trim().toLowerCase();const ip=String(req.headers['x-forwarded-for']||req.socket.remoteAddress).split(',')[0].trim();const key=ip+':'+id;const now=Date.now();for(const [k,v] of attempts)if(v.expires<now)attempts.delete(k);if(attempts.size>5000)throw error(429,'잠시 뒤 다시 시도해 주세요.');const attempt=attempts.get(key)||{n:0,expires:now+15*60_000};if(attempt.n>=10)throw error(429,'로그인 시도가 많습니다. 15분 뒤 다시 시도해 주세요.');attempt.n++;attempts.set(key,attempt);
    let valid=typeof b.password==='string'&&b.password.length<=512&&await store.verify(id,b.password);
@@ -43,7 +50,7 @@ export async function createApp(options={}){
    const a=requireActor(req);
    if(path==='/domain/api/session'&&req.method==='GET')return json(res,200,{id:a.id,csrf:a.csrf});
    if(path==='/domain/api/logout'&&req.method==='POST'){store.revoke(a.rawToken);for(const o of bird.offers.values())if(o.source===a.hash||o.receiverSession===a.hash)bird.cancel(o,'logged-out');res.setHeader('Set-Cookie',`${cookieName}=; Path=/domain/api; Max-Age=0; HttpOnly; SameSite=Lax${secure?'; Secure':''}`);return json(res,200,{ok:true});}
-   if(path==='/domain/api/catalog'&&req.method==='GET')return json(res,200,{existing:catalog(),sites:store.sites(a.id),devices:tunnels.list(a.id),dnsMode:'path'});
+   if(path==='/domain/api/catalog'&&req.method==='GET')return json(res,200,{existing:ownedCatalog(a.id),sites:store.sites(a.id),devices:tunnels.list(a.id),dnsMode:'path'});
    if(path==='/domain/api/sites'&&req.method==='POST'){const b=await body(req);const result=await mutate(()=>{if(store.sites(a.id).length>=30)throw error(429,'계정별 사이트는 30개까지 지원합니다.');const s=siteInput(b,a),id=randomUUID(),now=Date.now();store.db.prepare('INSERT INTO sites(id,owner,slug,title,content,kind,device,published,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,a.id,s.slug,s.title,s.content,s.kind,s.device,s.published,now,now);return store.site(id,a.id);});return json(res,201,result);}
    const sm=path.match(/^\/domain\/api\/sites\/([-a-f0-9]+)$/);
    if(sm&&['PUT','DELETE'].includes(req.method)){const b=await body(req);const result=await mutate(()=>{const old=store.site(sm[1],a.id);if(!old)throw error(404,'사이트를 찾지 못했습니다.');if(b.revision!==old.revision)throw error(409,'다른 기기에서 변경되었습니다. 목록을 새로고침해 주세요.');if(req.method==='DELETE'){store.db.prepare('DELETE FROM sites WHERE id=? AND owner=?').run(old.id,a.id);return {ok:true};}const s=siteInput(b,a,old);store.db.prepare('UPDATE sites SET slug=?,title=?,content=?,kind=?,device=?,published=?,revision=revision+1,updated_at=? WHERE id=? AND owner=?').run(s.slug,s.title,s.content,s.kind,s.device,s.published,Date.now(),old.id,a.id);return store.site(old.id,a.id);});return json(res,200,result);}
@@ -53,7 +60,7 @@ export async function createApp(options={}){
    if(bm){const o=bird.get(bm[1],a.id);if(!bm[2]&&req.method==='GET')return json(res,200,bird.view(o));if(!bm[2]&&req.method==='DELETE'){bird.cancel(o);return json(res,200,{ok:true});}if(bm[2]==='download'&&req.method==='GET')return bird.receive(o,a,req,res);if(bm[2]==='upload'&&req.method==='POST')return await bird.upload(o,a,req,res);}
    throw error(404,'요청한 기능이 없습니다.');
   }
-  if(req.method==='GET'&&['/domain','/domain/','/bird','/bird/'].includes(path)){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-cache','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",'X-Content-Type-Options':'nosniff'});return res.end(readFileSync(join(here,'public/index.html')));}
+  if(req.method==='GET'&&['/domain','/domain/','/domain/landing','/bird','/bird/'].includes(path)){res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-cache','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",'X-Content-Type-Options':'nosniff'});return res.end(readFileSync(join(here,'public/index.html')));}
   if(req.method==='GET'&&path==='/domain/bird.py'){res.writeHead(200,{'Content-Type':'text/x-python;charset=utf-8','Content-Disposition':'attachment; filename="bird.py"','Cache-Control':'no-cache'});return res.end(readFileSync(join(here,'bird.py')));}
   const assets={'/domain/assets/app.js':['app.js','text/javascript;charset=utf-8'],'/domain/assets/style.css':['style.css','text/css;charset=utf-8'],'/domain/assets/landing.js':['landing.js','text/javascript;charset=utf-8']};
   if(req.method==='GET'&&assets[path]){const [file,type]=assets[path];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});return res.end(readFileSync(join(here,'public',file)));}
