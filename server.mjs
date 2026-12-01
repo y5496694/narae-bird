@@ -8,6 +8,7 @@ import {promisify} from 'node:util';
 import {openStore,passwordHash} from './store.mjs';
 import {Bird} from './bird.mjs';
 import {Tunnels} from './tunnels.mjs';
+import {HarnessLinks} from './harness-links.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),exec=promisify(execFile);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const error=(status,message)=>Object.assign(Error(message),{status});
@@ -19,7 +20,7 @@ export async function createApp(options={}){
  const routesFile=options.routesFile||process.env.ROUTES_FILE;
  const catalogFile=options.catalogFile||process.env.CATALOG_FILE||join(data,'catalog.json');
  const sync=process.env.DYNAMIC_FALLBACK==='1'?async()=>{}:options.sync|| (process.env.ROUTE_SYNC?async()=>{await exec('/usr/bin/python3',[process.env.ROUTE_SYNC],{timeout:30000,maxBuffer:256000});}:async()=>{});
- const attempts=new Map();let queue=Promise.resolve();let tunnels;
+ const attempts=new Map();let queue=Promise.resolve();let tunnels,harness;
  function catalog(){try{return JSON.parse(readFileSync(catalogFile,'utf8'));}catch{return [{path:'/korean/',title:'에이두 국어'},{path:'/server',title:'에이두 크래프트'}];}}
  function ownedCatalog(id){
   let assigned;try{assigned=JSON.parse(readFileSync(options.ownershipFile||join(data,'domain-owners.json'),'utf8'));}catch{assigned={};}
@@ -50,7 +51,9 @@ export async function createApp(options={}){
    const a=requireActor(req);
    if(path==='/domain/api/session'&&req.method==='GET')return json(res,200,{id:a.id,csrf:a.csrf});
    if(path==='/domain/api/logout'&&req.method==='POST'){store.revoke(a.rawToken);for(const o of bird.offers.values())if(o.source===a.hash||o.receiverSession===a.hash)bird.cancel(o,'logged-out');res.setHeader('Set-Cookie',`${cookieName}=; Path=/domain/api; Max-Age=0; HttpOnly; SameSite=Lax${secure?'; Secure':''}`);return json(res,200,{ok:true});}
-   if(path==='/domain/api/catalog'&&req.method==='GET')return json(res,200,{existing:ownedCatalog(a.id),sites:store.sites(a.id),devices:tunnels.list(a.id),dnsMode:'path'});
+   if(path==='/domain/api/catalog'&&req.method==='GET')return json(res,200,{existing:ownedCatalog(a.id),sites:store.sites(a.id),devices:tunnels.list(a.id),harness:harness.list(a.id),dnsMode:'path'});
+   const hm=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/check$/);
+   if(req.method==='POST'&&hm){const d=store.harness(hm[1]);if(!d||d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');const status=await harness.check(d.id);if(!status)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,status);}
    if(path==='/domain/api/sites'&&req.method==='POST'){const b=await body(req);const result=await mutate(()=>{if(store.sites(a.id).length>=30)throw error(429,'계정별 사이트는 30개까지 지원합니다.');const s=siteInput(b,a),id=randomUUID(),now=Date.now();store.db.prepare('INSERT INTO sites(id,owner,slug,title,content,kind,device,published,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,a.id,s.slug,s.title,s.content,s.kind,s.device,s.published,now,now);return store.site(id,a.id);});return json(res,201,result);}
    const sm=path.match(/^\/domain\/api\/sites\/([-a-f0-9]+)$/);
    if(sm&&['PUT','DELETE'].includes(req.method)){const b=await body(req);const result=await mutate(()=>{const old=store.site(sm[1],a.id);if(!old)throw error(404,'사이트를 찾지 못했습니다.');if(b.revision!==old.revision)throw error(409,'다른 기기에서 변경되었습니다. 목록을 새로고침해 주세요.');if(req.method==='DELETE'){store.db.prepare('DELETE FROM sites WHERE id=? AND owner=?').run(old.id,a.id);return {ok:true};}const s=siteInput(b,a,old);store.db.prepare('UPDATE sites SET slug=?,title=?,content=?,kind=?,device=?,published=?,revision=revision+1,updated_at=? WHERE id=? AND owner=?').run(s.slug,s.title,s.content,s.kind,s.device,s.published,Date.now(),old.id,a.id);return store.site(old.id,a.id);});return json(res,200,result);}
@@ -69,7 +72,8 @@ export async function createApp(options={}){
   throw error(404,'페이지를 찾지 못했습니다.');
  }catch(e){if(res.headersSent){res.destroy();return;}if(!e.status)console.error('domain-bird request failed:',e.code||e.name);return json(res,e.status||500,{error:e.status?e.message:'처리하지 못했습니다. 오류 코드: EDGE_INTERNAL'});}}
  const server=http.createServer(handle);server.requestTimeout=0;server.headersTimeout=60_000;
- tunnels=new Tunnels(server,authenticate,origin);writeRoutes();
- return {server,store,bird,tunnels,writeRoutes,async listen(port=Number(process.env.PORT||3099),host=process.env.HOST||'127.0.0.1'){await new Promise((resolve,reject)=>server.listen(port,host,resolve).once('error',reject));return server.address();},async close(){tunnels.close();bird.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}};
+ harness=new HarnessLinks(store);
+ tunnels=new Tunnels(server,authenticate,origin,(...args)=>harness.upgrade(...args));writeRoutes();
+ return {server,store,bird,tunnels,writeRoutes,async listen(port=Number(process.env.PORT||3099),host=process.env.HOST||'127.0.0.1'){await new Promise((resolve,reject)=>server.listen(port,host,resolve).once('error',reject));return server.address();},async close(){harness.close();tunnels.close();bird.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const app=await createApp();await app.listen();console.log('Aiedue Domain/Bird ready');let stopping=false;for(const sig of ['SIGINT','SIGTERM'])process.on(sig,async()=>{if(stopping)return;stopping=true;await app.close();process.exit(0);});}
