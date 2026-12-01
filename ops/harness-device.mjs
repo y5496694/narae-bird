@@ -7,5 +7,10 @@ const store=openStore(join(data,'admin.sqlite'));
 try{
  if(command==='register')process.stdout.write(store.enrollHarness(owner,id,label,Number(port))+'\n');
  else if(command==='revoke')process.stdout.write(String(store.db.prepare('DELETE FROM harness_devices WHERE id=? AND owner=?').run(id,owner).changes)+'\n');
- else throw Error('Usage: register OWNER ID LABEL PORT | revoke OWNER ID');
+ else if(command==='control-on'||command==='control-off'){
+  if(store.harness(id)?.owner!==owner)throw Error('Device owner mismatch');
+  const sql=command==='control-on'?'INSERT OR IGNORE INTO harness_controls(id) VALUES(?)':'DELETE FROM harness_controls WHERE id=?';
+  store.db.prepare(sql).run(id);process.stdout.write(String(store.controlAllowed(id))+'\n');
+ }
+ else throw Error('Usage: register OWNER ID LABEL PORT | revoke OWNER ID | control-on OWNER ID | control-off OWNER ID');
 }finally{store.close();}
