@@ -1,18 +1,50 @@
-"""Run installed Google Chrome: python test/chrome_site_permissions.py (Playwright + OpenSSL)."""
+"""Run installed Chrome with temporary HTTPS: python test/chrome_site_permissions.py."""
 import json
 from pathlib import Path
 import subprocess
 import tempfile
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
+TOOLS = '/domain/permissions/narae-articulation'
 
 
-def test(page, cdp, endpoints):
-    origin, shell, content = (endpoints[k] for k in ('origin', 'shell', 'content'))
-    path = '/narae-articulation/'
+def record(page, cdp, origin, output):
+    response = page.goto(origin + TOOLS)
+    assert response.ok, response.status
+    assert 'microphone=(self), camera=(), geolocation=(), display-capture=()' in response.headers['permissions-policy']
+    assert 'frame-ancestors \'none\'' in response.headers['content-security-policy']
+    button = page.get_by_role('button', name='마이크 녹음', exact=True)
+    expect(button).to_be_enabled()
+    state = "async () => (await navigator.permissions.query({name:'microphone'})).state"
+    assert page.evaluate(state) == 'prompt'
+    assert page.evaluate("['microphone','camera','geolocation','display-capture'].map(x=>document.featurePolicy.allowsFeature(x))") == [True, False, False, False]
+    context_id = cdp.send('Target.getTargetInfo')['targetInfo']['browserContextId']
+    params = {'permission': {'name': 'microphone'}, 'origin': origin, 'browserContextId': context_id}
+    cdp.send('Browser.setPermission', {**params, 'setting': 'denied'})
+    button.click()
+    expect(page.locator('#permission-status')).to_contain_text('거부')
+    cdp.send('Browser.setPermission', {**params, 'setting': 'granted'})
+    button.click()
+    expect(page.locator('#permission-status')).to_contain_text('녹음 중')
+    page.wait_for_timeout(850)  # collect a bounded slice of synthetic input
+    page.locator('#stop-capture').click()
+    audio = page.locator('#permission-result audio')
+    expect(audio).to_be_visible()
+    audio.evaluate('(a)=>a.play()')
+    assert audio.evaluate('(a)=>!a.paused')
+    with page.expect_download() as downloaded:
+        page.get_by_role('link', name='파일 다운로드').click()
+    downloaded.value.save_as(output)
+    size = Path(output).stat().st_size
+    assert size > 512 and Path(output).read_bytes()[:4] == bytes.fromhex('1a45dfa3'), size
+    return size
+
+
+def test(page, cdp, origin, output):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
+    assert page.goto(origin + TOOLS).status == 404
     page.goto(origin + '/domain')
     page.locator('#login-form [name=id]').fill('alpha')
     page.locator('#login-form [name=password]').fill('only-for-local-test')
@@ -20,65 +52,41 @@ def test(page, cdp, endpoints):
     card = page.locator('#sites .card').filter(has_text='나래 조음 사이트')
     card.get_by_role('button', name='수정').click()
     editor = page.locator('#site-form')
-    assert editor.get_by_role('checkbox', name='마이크').is_enabled()
-    assert not editor.get_by_role('checkbox', name='마이크').is_checked()
-    editor.get_by_role('checkbox', name='마이크').check()
+    mic = editor.get_by_role('checkbox', name='마이크', exact=True)
+    assert mic.is_enabled() and not mic.is_checked()
+    mic.check()
     with page.expect_response(lambda r: '/domain/api/sites/' in r.url and r.request.method == 'PUT') as saved:
         editor.locator('button[type=submit]').click()
     assert saved.value.ok, saved.value.text()
-    assert saved.value.json()['browserPermissions'] == ['microphone']
-    page.wait_for_selector('#editor', state='hidden')
-    card.get_by_role('button', name='수정').click()
-    assert editor.get_by_role('checkbox', name='마이크').is_checked()
-    for label in ('카메라', '위치', '화면 공유'):
-        assert not editor.get_by_role('checkbox', name=label, exact=True).is_checked()
-
-    page.goto(origin + path)
-    assert page.url == shell + path, page.url
-    frame = page.frame(url=content + path)
-    assert frame is not None
-    assert frame.evaluate('self.origin') == content
-    assert frame.evaluate('isSecureContext')
-    assert frame.evaluate("['microphone','camera','geolocation','display-capture'].map(x => document.featurePolicy.allowsFeature(x))") == [True, False, False, False]
-    state = "async () => (await navigator.permissions.query({name:'microphone'})).state"
-    assert frame.evaluate(state) == 'prompt'
-    assert frame.evaluate("async () => (await navigator.permissions.query({name:'camera'})).state") == 'denied'
-    assert frame.evaluate("async () => (await navigator.permissions.query({name:'geolocation'})).state") == 'denied'
-    frame.locator('#notify').click()
-    assert frame.wait_for_function('window.notifyResult').json_value() == 'denied'
-    assert frame.evaluate("async () => {try {await fetch('" + origin + "/domain/api/session');return false}catch{return true}}")
-    browser_context_id = cdp.send('Target.getTargetInfo')['targetInfo']['browserContextId']
-    params = {'permission': {'name': 'microphone'}, 'origin': shell,
-              'browserContextId': browser_context_id}
-    cdp.send('Browser.setPermission', {**params, 'setting': 'denied'})
-    assert frame.evaluate(state) == 'denied'
-    frame.locator('#record').click()
-    assert frame.wait_for_function('window.result').json_value()['error'] == 'NotAllowedError'
-    cdp.send('Browser.setPermission', {**params, 'setting': 'granted'})
-    assert frame.evaluate(state) == 'granted', frame.evaluate(state)
-    frame.evaluate('window.result=null')
-    frame.locator('#record').click()
-    recorded = frame.wait_for_function('window.result').json_value()
-    assert recorded.get('bytes', 0) > 0 and recorded.get('playing'), recorded
-    assert page.goto(content + path).status == 404
-    for route in ('/domain', '/bird', '/domain/api/session'):
-        assert page.goto(content + route).status == 404
-        assert page.goto(shell + route).status == 404
-    page.goto(origin + '/legacy-proxy/')
-    assert page.evaluate('self.origin') == 'null'
-    assert not page.evaluate("document.featurePolicy.allowsFeature('microphone')")
-    page.locator('#record').click()
-    legacy = page.wait_for_function('window.result').json_value()
-    assert legacy.get('error') in ('NotAllowedError', 'SecurityError', 'TypeError'), legacy
+    site = saved.value.json()
+    assert site['browserPermissions'] == ['microphone']
+    expect(page.locator('#directory a[href="'+TOOLS+'"]')).to_be_visible()
+    size = record(page, cdp, origin, output)
+    for route in ('/legacy-proxy/', '/narae-articulation/'):
+        page.goto(origin + route)
+        assert page.evaluate('self.origin') == 'null'
+        page.locator('#record').click()
+        assert page.wait_for_function('window.result').json_value() in ('NotAllowedError','SecurityError','TypeError')
+    assert page.goto(origin + '/domain/permissions/legacy-proxy').status == 404
+    page.goto(origin + TOOLS)
+    expect(page.get_by_role('button', name='마이크 녹음', exact=True)).to_be_enabled()
+    assert page.evaluate("()=>fetch('/domain/api/session').then(()=>false,()=>true)")
+    session = page.request.get(origin + '/domain/api/session').json()
+    body = {name: site[name] for name in ('revision', 'slug', 'title', 'content', 'kind', 'device')}
+    response = page.request.put(origin + '/domain/api/sites/' + site['id'],
+                                headers={'Origin': origin, 'X-CSRF-Token': session['csrf']},
+                                data={**body, 'browserPermissions': []})
+    assert response.ok, response.text()
+    expect(page.get_by_role('button', name='마이크 녹음', exact=True)).to_be_disabled(timeout=6500)
+    assert page.reload().status == 404
     assert not errors, errors
-    return recorded
+    return size
 
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='narae-chrome-') as d:
         subprocess.run(['openssl', 'req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-days', '1',
-                        '-subj', '/CN=manage.localhost', '-addext',
-                        'subjectAltName=DNS:manage.localhost,DNS:view.localhost,DNS:content.localhost',
+                        '-subj', '/CN=manage.localhost', '-addext', 'subjectAltName=DNS:manage.localhost',
                         '-keyout', str(Path(d) / 'key.pem'), '-out', str(Path(d) / 'cert.pem')],
                        capture_output=True, check=True)
         with subprocess.Popen(['node', 'test/site-permission-browser-fixture.mjs', d], cwd=ROOT,
@@ -91,9 +99,9 @@ if __name__ == '__main__':
                     context.set_default_timeout(8000)
                     page = context.new_page()
                     cdp = context.new_cdp_session(page)
-                    result = test(page, cdp, endpoints)
-                    print(json.dumps({'chrome': browser.version, 'permissionBeforeApproval': 'prompt',
-                                      'explicitDenial': 'NotAllowedError', 'recorded': result}))
+                    size = test(page, cdp, endpoints['origin'], Path(d) / 'qa.webm')
+                    print(json.dumps({'chrome': browser.version, 'beforeApproval': 'prompt', 'explicitDenial': True,
+                                      'recordedWebMBytes': size, 'playback': True, 'revocation': True}))
                     browser.close()
             finally:
                 fixture.terminate()
