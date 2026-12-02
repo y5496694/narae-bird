@@ -16,6 +16,8 @@ export function openStore(file){
  CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(admin_id);
  CREATE TABLE IF NOT EXISTS harness_devices(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES admins(id),label TEXT NOT NULL,port INTEGER NOT NULL,hash TEXT UNIQUE NOT NULL,created_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS harness_controls(id TEXT PRIMARY KEY REFERENCES harness_devices(id) ON DELETE CASCADE);`);
+ if(!db.prepare('PRAGMA table_info(sites)').all().some(c=>c.name==='browser_permissions'))db.exec("ALTER TABLE sites ADD COLUMN browser_permissions TEXT NOT NULL DEFAULT '[]'");
+ const publicDb=new DatabaseSync(file,{readOnly:true});
  return {
   db,
   async addAdmin(id,password){if(!/^[a-zA-Z0-9@._-]{3,100}$/.test(id))throw Error('Invalid admin ID');if(String(password).length<6)throw Error('Password must have at least 6 characters');db.prepare('INSERT INTO admins(id,password_hash,created_at) VALUES(?,?,?)').run(id,await passwordHash(password),Date.now());},
@@ -36,7 +38,7 @@ export function openStore(file){
   sites(owner){return db.prepare('SELECT * FROM sites WHERE owner=? ORDER BY created_at DESC').all(owner);},
   published(){return db.prepare('SELECT slug,title,content,kind FROM sites WHERE published=1 ORDER BY created_at').all();},
   site(id,owner){return db.prepare('SELECT * FROM sites WHERE id=? AND owner=?').get(id,owner);},
-  bySlug(slug){return db.prepare('SELECT * FROM sites WHERE slug=? AND published=1').get(slug);},
-  close(){db.close();}
+  bySlug(slug){return publicDb.prepare('SELECT * FROM sites WHERE slug=? AND published=1').get(slug);},
+  close(){publicDb.close();db.close();}
  };
 }
