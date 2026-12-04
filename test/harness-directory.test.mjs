@@ -11,7 +11,7 @@ const W='e75d293e-bed5-4bd1-80f5-2d6370697ab8';
 const D='cdec0425-895e-5e62-bdce-7ff0705a783c';
 const id='hn-legacy-'+W.replaceAll('-','');
 
-test('Remote ON domain is visible without a code only in the authenticated owner’s APK directory',async t=>{
+test('Remote ON domain and code-free launch are restricted to the authenticated owner and device',async t=>{
  const data=mkdtempSync(join(tmpdir(),'bird-device-directory-'));
  const app=await createApp({data,origin:'http://127.0.0.1'});
  t.after(async()=>{await app.close();rmSync(data,{recursive:true,force:true});});
@@ -24,7 +24,7 @@ test('Remote ON domain is visible without a code only in the authenticated owner
  insert.run(W,'owner','inhomansung1',title,marker,'proxy',D,1,1,1);
  insert.run('5d1485d0-918a-4415-8d16-72518482e84d','owner','plain-app',title,'not an actual Harness domain','proxy',D,1,2,2);
  app.store.enrollHarness('owner','hn-mini','미니PC',8091);
- const req=(path,token,method='GET')=>fetch(`http://127.0.0.1:${port}/domain/api/${path}`,{method,headers:token?{Authorization:`Bearer ${token}`}:{}});
+ const req=(path,token,method='GET',data)=>fetch(`http://127.0.0.1:${port}/domain/api/${path}`,{method,headers:{...(token?{Authorization:`Bearer ${token}`}:{}) ,...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});
  const directory=async token=>(await (await req('catalog',token)).json()).harness;
  assert.equal((await req('catalog')).status,401);
  assert.deepEqual(await directory(other),[]);
@@ -42,6 +42,34 @@ test('Remote ON domain is visible without a code only in the authenticated owner
  assert.equal((await req(`harness/${id}/screen`,owner,'POST')).status,404);
  assert.equal((await req(`harness/${id}/input`,owner,'POST')).status,404);
  assert.deepEqual(await (await req(`harness/${id}/check`,owner,'POST')).json(),{id,online:true,legacy:true});
+ assert.equal((await req(`harness/${id}/launch`,other,'POST')).status,404);
+ const browser=app.store.session('owner').token;
+ const issue=()=>req(`harness/${id}/launch`,browser,'POST');
+ const attempt=(token,data)=>req('harness/redeem-launch',token,'POST',data);
+ const grant=await (await issue()).json();
+ const expected={ticket:grant.ticket,slug:grant.slug,site:W,device:D};
+ assert.equal((await attempt(other,expected)).status,404);
+ assert.equal((await attempt(browser,expected)).status,404);
+ assert.equal((await attempt(owner,{...expected,device:'bad'})).status,404);
+ const exchange=await attempt(owner,expected);assert.equal(exchange.status,200);
+ const {session}=await exchange.json();assert.match(session,/^[A-Za-z0-9_-]{43}$/);
+ const header=`${session}.owner|4000000000|${'a'.repeat(64)}`;
+ async function forwarded(slug){
+  const sent=once(ws,'message');
+  const response=fetch(`http://127.0.0.1:${port}/${slug}/api/remote/status`,{headers:{'X-Harness-Account-Session':header}});
+  const request=JSON.parse((await sent)[0]);
+  ws.send(JSON.stringify({t:'headers',id:request.id,status:204}));
+  ws.send(JSON.stringify({t:'end',id:request.id}));
+  assert.equal((await response).status,204);
+  return request.headers['x-harness-account-session'];
+ }
+ assert.equal(await forwarded('inhomansung1'),header);
+ assert.equal(await forwarded('plain-app'),undefined);
+ assert.equal((await attempt(owner,expected)).status,404);
+ expected.ticket=(await (await issue()).json()).ticket;
+ app.store.revoke(browser);
+ assert.equal((await attempt(owner,expected)).status,404);
+ assert.equal(await forwarded('inhomansung1'),undefined);
  const closed=once(ws,'close');ws.close();await closed;
  const deadline=Date.now()+1500;
  while(app.tunnels.list('owner').some(d=>d.id===D)&&Date.now()<deadline)await new Promise(r=>setTimeout(r,15));
