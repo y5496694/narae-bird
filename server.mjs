@@ -7,6 +7,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {openStore,passwordHash,digest} from './store.mjs';
 import {Bird} from './bird.mjs';
+import {HarnessPeers} from './harness-peer.mjs';
 import {Tunnels} from './tunnels.mjs';
 import {HarnessLinks} from './harness-links.mjs';
 import {deviceDirectory} from './harness-directory.mjs';
@@ -30,7 +31,7 @@ export async function createApp(options={}){
  const routesFile=options.routesFile||process.env.ROUTES_FILE;
  const catalogFile=options.catalogFile||process.env.CATALOG_FILE||join(data,'catalog.json');
  const sync=process.env.DYNAMIC_FALLBACK==='1'?async()=>{}:options.sync|| (process.env.ROUTE_SYNC?async()=>{await exec('/usr/bin/python3',[process.env.ROUTE_SYNC],{timeout:30000,maxBuffer:256000});}:async()=>{});
- const attempts=new Map();let queue=Promise.resolve();let tunnels,harness,launch;
+ const attempts=new Map();let queue=Promise.resolve();let tunnels,harness,launch,peers;
  function catalog(){try{return JSON.parse(readFileSync(catalogFile,'utf8'));}catch{return [{path:'/korean/',title:'에이두 국어'},{path:'/server',title:'에이두 크래프트'}];}}
  function ownedCatalog(id){
   let assigned;try{assigned=JSON.parse(readFileSync(options.ownershipFile||join(data,'domain-owners.json'),'utf8'));}catch{assigned={};}
@@ -125,6 +126,28 @@ export async function createApp(options={}){
     if(req.headers.origin&&req.headers.origin!==origin)throw error(403,'요청 출처가 올바르지 않습니다.');
     if(req.method==='GET'&&path==='/domain/api/session')return json(res,200,{id:a.id,managed:true,device:a.source});
     if(req.method==='GET'&&path==='/domain/api/catalog')return json(res,200,{harness:harness.list(a.id),managed:true,device:a.source});
+    if(path==='/domain/api/peers'&&req.method==='GET')return json(res,200,peers.list(a.id,url.searchParams.get('before')));
+    if(path==='/domain/api/peers/task'&&req.method==='POST')return json(res,201,await peers.task(a,await body(req,65536),actorLive));
+    if(path==='/domain/api/peers/file'&&req.method==='POST')return json(res,201,peers.createFile(a,await body(req,4096),actorLive));
+    const peer=path.match(/^\/domain\/api\/peers\/([a-f0-9-]{36})(?:\/(upload|download|receipt|cancel|decline))?$/);
+    if(peer){
+     const [,id,action]=peer;
+     if(!action&&req.method==='GET')return json(res,200,await peers.detail(a,id,actorLive));
+     if(action==='receipt'&&req.method==='POST'){
+      const payload=await body(req,4096);
+      if(!actorLive())throw error(401,'기기 세션이 만료되었습니다.');
+      return json(res,200,peers.receipt(a,id,payload));
+     }
+     if((action==='download'&&req.method==='GET')||(['upload','cancel','decline'].includes(action)&&req.method==='POST')){
+      const row=peers.file(a,id,action);
+      if(['received','streamed','expired','cancelled','failed'].includes(row.status))throw error(409,'종료된 전송입니다.');
+      const offer=bird.get(id,a.id,true);
+      if(action==='download')return bird.receive(offer,a,req,res,actorLive);
+      if(action==='upload')return await bird.upload(offer,a,req,res);
+      bird.cancel(offer,action==='decline'?'declined':'cancelled');return json(res,200,{ok:true});
+     }
+     throw error(405,'허용되지 않는 요청입니다.');
+    }
     if(req.method==='POST'&&path==='/domain/api/logout'){store.db.prepare('DELETE FROM harness_clients WHERE hash=?').run(a.hash);return json(res,200,{ok:true});}
     const match=path.split('/');
     const allowed=(req.method==='POST'&&['check','screen','input','studio'].includes(match[5]))||(req.method==='GET'&&match[5]==='screen-stream');
@@ -256,7 +279,7 @@ export async function createApp(options={}){
   throw error(404,'페이지를 찾지 못했습니다.');
  }catch(e){if(res.headersSent){res.destroy();return;}if(!e.status)console.error('domain-bird request failed:',e.code||e.name);return json(res,e.status||500,{error:e.status?e.message:'처리하지 못했습니다. 오류 코드: EDGE_INTERNAL'});}}
  const server=http.createServer(handle);server.requestTimeout=0;server.headersTimeout=60_000;
- harness=new HarnessLinks(store);
+ harness=new HarnessLinks(store);peers=new HarnessPeers(store,harness,bird);
  tunnels=new Tunnels(server,authenticate,origin,(req,socket,head)=>req.url==='/domain/api/note/connect'?notes.upgrade(req,socket,head):harness.upgrade(req,socket,head),(site,token)=>launch.authorized(site,token));launch=new HarnessLaunch(store,tunnels);writeRoutes();
  return {server,store,bird,tunnels,writeRoutes,async listen(port=Number(process.env.PORT||3099),host=process.env.HOST||'127.0.0.1'){await new Promise((resolve,reject)=>server.listen(port,host,resolve).once('error',reject));return server.address();},async close(){notes.close();harness.close();tunnels.close();bird.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}};
 }
