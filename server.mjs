@@ -127,7 +127,8 @@ export async function createApp(options={}){
     if(req.method==='GET'&&path==='/domain/api/catalog')return json(res,200,{harness:harness.list(a.id),managed:true,device:a.source});
     if(req.method==='POST'&&path==='/domain/api/logout'){store.db.prepare('DELETE FROM harness_clients WHERE hash=?').run(a.hash);return json(res,200,{ok:true});}
     const match=path.split('/');
-    if(req.method!=='POST'||match.length!==6||match[3]!=='harness'||!/^hn-[a-z0-9-]{3,56}$/.test(match[4])||!['check','screen','input'].includes(match[5]))throw error(403,'이 기기 인증은 하네스 원격 탭에서만 사용할 수 있습니다.');
+    const allowed=(req.method==='POST'&&['check','screen','input'].includes(match[5]))||(req.method==='GET'&&match[5]==='screen-stream');
+    if(!allowed||match.length!==6||match[3]!=='harness'||!/^hn-[a-z0-9-]{3,56}$/.test(match[4]))throw error(403,'이 기기 인증은 하네스 원격 탭에서만 사용할 수 있습니다.');
    }
    if(path==='/domain/api/session'&&req.method==='GET')return json(res,200,{id:a.id,csrf:a.csrf});
    if(path==='/domain/api/note/inho-obsidian/open'&&req.method==='POST'){
@@ -189,6 +190,16 @@ export async function createApp(options={}){
    const hm=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/check$/);
    if(req.method==='POST'&&hm){const d=store.harness(hm[1]);if(!d){const legacy=deviceDirectory(store,harness,tunnels,a.id).find(x=>x.legacy&&x.id===hm[1]);if(!legacy)throw error(404,'기기를 찾지 못했습니다.');if(!legacy.online)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,{id:legacy.id,online:true,legacy:true});}if(d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');const status=await harness.check(d.id);if(!status)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,status);}
    if(path==='/domain/api/sites'&&req.method==='POST'){const b=await body(req);const result=await mutate(()=>{if(store.sites(a.id).length>=30)throw error(429,'계정별 사이트는 30개까지 지원합니다.');const s=siteInput(b,a),id=randomUUID(),now=Date.now();store.db.prepare('INSERT INTO sites(id,owner,slug,title,content,kind,device,published,created_at,updated_at,browser_permissions) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,a.id,s.slug,s.title,s.content,s.kind,s.device,s.published,now,now,permissionsInput(b,s));return viewSite(store.site(id,a.id));});return json(res,201,result);}
+   const liveScreen=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/screen-stream$/);
+   if(req.method==='GET'&&liveScreen){
+    const id=liveScreen[1],d=store.harness(id);if(!d||d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');
+    if(!a.bearer&&!a.managed)throw error(403,'하네스 Studio에서 화면을 열어 주세요.');
+    if(!store.controlAllowed(id))throw error(403,'이 기기의 화면 제어는 활성화되지 않았습니다.');
+    const result=harness.openScreen(id,a.hash,actorLive,res);
+    if(result==='busy')throw error(409,'다른 창에서 이 기기의 화면을 보고 있습니다.');
+    if(result!=='ok')throw error(503,'기기의 실시간 화면 연결을 확인해 주세요.');
+    return;
+   }
    const desktop=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/(screen|input)$/);
    if(req.method==='POST'&&desktop){
     const [,id,op]=desktop,d=store.harness(id);if(!d||d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');
