@@ -12,6 +12,7 @@ import {HarnessLinks} from './harness-links.mjs';
 import {deviceDirectory} from './harness-directory.mjs';
 import {NoteCloud} from './note-cloud.mjs';
 import {NoteMcp,noteSlug} from './note-mcp.mjs';
+import {HarnessLaunch} from './harness-launch.mjs';
 import {cleanInput} from './harness-control.mjs';
 import {normalizePermissions,storedPermissions,policy,renderTools,toolPath} from './site-permissions.mjs';
 
@@ -27,7 +28,7 @@ export async function createApp(options={}){
  const routesFile=options.routesFile||process.env.ROUTES_FILE;
  const catalogFile=options.catalogFile||process.env.CATALOG_FILE||join(data,'catalog.json');
  const sync=process.env.DYNAMIC_FALLBACK==='1'?async()=>{}:options.sync|| (process.env.ROUTE_SYNC?async()=>{await exec('/usr/bin/python3',[process.env.ROUTE_SYNC],{timeout:30000,maxBuffer:256000});}:async()=>{});
- const attempts=new Map();let queue=Promise.resolve();let tunnels,harness;
+ const attempts=new Map();let queue=Promise.resolve();let tunnels,harness,launch;
  function catalog(){try{return JSON.parse(readFileSync(catalogFile,'utf8'));}catch{return [{path:'/korean/',title:'에이두 국어'},{path:'/server',title:'에이두 크래프트'}];}}
  function ownedCatalog(id){
   let assigned;try{assigned=JSON.parse(readFileSync(options.ownershipFile||join(data,'domain-owners.json'),'utf8'));}catch{assigned={};}
@@ -150,6 +151,20 @@ export async function createApp(options={}){
    }
    if(path==='/domain/api/logout'&&req.method==='POST'){store.revoke(a.rawToken);for(const o of bird.offers.values())if(o.source===a.hash||o.receiverSession===a.hash)bird.cancel(o,'logged-out');res.setHeader('Set-Cookie',`${cookieName}=; Path=/domain/api; Max-Age=0; HttpOnly; SameSite=Lax${secure?'; Secure':''}`);return json(res,200,{ok:true});}
    if(path==='/domain/api/catalog'&&req.method==='GET')return json(res,200,{existing:ownedCatalog(a.id),sites:store.sites(a.id).map(viewSite),devices:tunnels.list(a.id),harness:deviceDirectory(store,harness,tunnels,a.id),dnsMode:'path'});
+   const launcher=path.match(/^\/domain\/api\/harness\/(hn-legacy-[a-f0-9]{32})\/launch$/);
+   if(launcher&&req.method==='POST'){
+    const result=launch.issue(a,launcher[1]);
+    if(!result)throw error(404,'기기를 찾지 못했습니다.');
+    if(result.offline)throw error(503,'기기에 연결할 수 없습니다.');
+    if(result.busy)throw error(429,'잠시 뒤 다시 시도해 주세요.');
+    return json(res,200,result);
+   }
+   if(path==='/domain/api/harness/redeem-launch'&&req.method==='POST'){
+    if(!a.bearer)throw error(403,'기기 인증이 필요합니다.');
+    const result=launch.redeem(a,await body(req));
+    if(!result)throw error(404,'만료되었거나 연결되지 않은 기기입니다.');
+    return json(res,200,result);
+   }
    const hm=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/check$/);
    if(req.method==='POST'&&hm){const d=store.harness(hm[1]);if(!d){const legacy=deviceDirectory(store,harness,tunnels,a.id).find(x=>x.legacy&&x.id===hm[1]);if(!legacy)throw error(404,'기기를 찾지 못했습니다.');if(!legacy.online)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,{id:legacy.id,online:true,legacy:true});}if(d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');const status=await harness.check(d.id);if(!status)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,status);}
    if(path==='/domain/api/sites'&&req.method==='POST'){const b=await body(req);const result=await mutate(()=>{if(store.sites(a.id).length>=30)throw error(429,'계정별 사이트는 30개까지 지원합니다.');const s=siteInput(b,a),id=randomUUID(),now=Date.now();store.db.prepare('INSERT INTO sites(id,owner,slug,title,content,kind,device,published,created_at,updated_at,browser_permissions) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,a.id,s.slug,s.title,s.content,s.kind,s.device,s.published,now,now,permissionsInput(b,s));return viewSite(store.site(id,a.id));});return json(res,201,result);}
@@ -180,12 +195,12 @@ export async function createApp(options={}){
   if(req.method==='GET'&&assets[path]){const [file,type]=assets[path];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});return res.end(readFileSync(join(here,'public',file)));}
   const slug=path.split('/')[1],site=store.bySlug(slug);
   if(site)res.setHeader('Permissions-Policy',policy());
-  if(site){if(site.kind==='proxy'){if(secure&&storedPermissions(site).length)res.setHeader('Link',`<${toolPath(site.slug)}>; rel="related"`);if(path==='/'+site.slug&&['GET','HEAD'].includes(req.method)){res.writeHead(308,{Location:'/'+site.slug+'/'+url.search});return res.end();}if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Content-Type,Authorization,Range'});return res.end();}return await tunnels.proxy(site,req,res,(path.slice(slug.length+1)||'/')+url.search);}if(!['GET','HEAD'].includes(req.method))throw error(405,'허용되지 않는 요청입니다.');res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'self'",'X-Content-Type-Options':'nosniff'});return res.end(req.method==='HEAD'?'':`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(site.title)}</title><link rel="stylesheet" href="/domain/assets/style.css"><main class="site"><a href="/domain">에이두</a><h1>${esc(site.title)}</h1><p class="site-content">${esc(site.content)}</p></main></html>`);}
+  if(site){if(site.kind==='proxy'){if(secure&&storedPermissions(site).length)res.setHeader('Link',`<${toolPath(site.slug)}>; rel="related"`);if(path==='/'+site.slug&&['GET','HEAD'].includes(req.method)){res.writeHead(308,{Location:'/'+site.slug+'/'+url.search});return res.end();}if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Content-Type,Authorization,Range,X-Harness-Remote-Token,X-Harness-Account-Session'});return res.end();}return await tunnels.proxy(site,req,res,(path.slice(slug.length+1)||'/')+url.search);}if(!['GET','HEAD'].includes(req.method))throw error(405,'허용되지 않는 요청입니다.');res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'self'",'X-Content-Type-Options':'nosniff'});return res.end(req.method==='HEAD'?'':`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(site.title)}</title><link rel="stylesheet" href="/domain/assets/style.css"><main class="site"><a href="/domain">에이두</a><h1>${esc(site.title)}</h1><p class="site-content">${esc(site.content)}</p></main></html>`);}
   throw error(404,'페이지를 찾지 못했습니다.');
  }catch(e){if(res.headersSent){res.destroy();return;}if(!e.status)console.error('domain-bird request failed:',e.code||e.name);return json(res,e.status||500,{error:e.status?e.message:'처리하지 못했습니다. 오류 코드: EDGE_INTERNAL'});}}
  const server=http.createServer(handle);server.requestTimeout=0;server.headersTimeout=60_000;
  harness=new HarnessLinks(store);
- tunnels=new Tunnels(server,authenticate,origin,(req,socket,head)=>req.url==='/domain/api/note/connect'?notes.upgrade(req,socket,head):harness.upgrade(req,socket,head));writeRoutes();
+ tunnels=new Tunnels(server,authenticate,origin,(req,socket,head)=>req.url==='/domain/api/note/connect'?notes.upgrade(req,socket,head):harness.upgrade(req,socket,head),(site,token)=>launch.authorized(site,token));launch=new HarnessLaunch(store,tunnels);writeRoutes();
  return {server,store,bird,tunnels,writeRoutes,async listen(port=Number(process.env.PORT||3099),host=process.env.HOST||'127.0.0.1'){await new Promise((resolve,reject)=>server.listen(port,host,resolve).once('error',reject));return server.address();},async close(){notes.close();harness.close();tunnels.close();bird.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const app=await createApp();await app.listen();console.log('Aiedue Domain/Bird ready');let stopping=false;for(const sig of ['SIGINT','SIGTERM'])process.on(sig,async()=>{if(stopping)return;stopping=true;await app.close();process.exit(0);});}

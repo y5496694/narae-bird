@@ -25,6 +25,7 @@ export function openStore(file){
   async verify(id,password){const u=db.prepare('SELECT * FROM admins WHERE id=? AND enabled=1').get(id);if(!u){await scrypt(String(password),'missing-account-padding',32);return false;}return passwordMatches(password,u.password_hash);},
   session(id){const token=randomBytes(32).toString('base64url'),csrf=randomBytes(24).toString('base64url');db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').run(digest(token),id,csrf,Date.now()+30*86400_000);return {token,csrf,id};},
   authenticate(token){if(!token)return null;return db.prepare('SELECT s.*,a.id FROM sessions s JOIN admins a ON a.id=s.admin_id WHERE s.hash=? AND s.expires>? AND a.enabled=1').get(digest(token),Date.now());},
+  liveSession(hash,owner){return !!db.prepare('SELECT 1 FROM sessions s JOIN admins a ON a.id=s.admin_id WHERE s.hash=? AND s.admin_id=? AND s.expires>? AND a.enabled=1').get(hash,owner,Date.now());},
   revoke(token){db.prepare('DELETE FROM sessions WHERE hash=?').run(digest(token));},
   enrollHarness(owner,id,label,port){
    if(!/^hn-[a-z0-9-]{3,56}$/.test(id)||typeof label!=='string'||!label||label.length>60||!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid device enrollment');
