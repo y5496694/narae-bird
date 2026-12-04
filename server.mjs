@@ -117,7 +117,18 @@ export async function createApp(options={}){
    if(!valid)throw error(401,'아이디 또는 비밀번호를 확인해 주세요.');attempts.delete(key);const session=store.session(id);res.setHeader('Set-Cookie',[`${cookieName}=${session.token}; Path=/domain/api; Max-Age=2592000; HttpOnly; SameSite=Lax${secure?'; Secure':''}`,archiveClear]);return json(res,200,{id,csrf:session.csrf,...(req.headers['x-client']==='termux'?{token:session.token}:{})});
   }
   if(path.startsWith('/domain/api/')){
-   const a=requireActor(req);
+   const rawClient=String(req.headers.authorization||'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+   const client=store.harnessClient(rawClient);
+   const a=client?{...client,rawToken:rawClient,managed:true}:requireActor(req);
+   const actorLive=()=>a.managed?!!store.harnessClient(a.rawToken):!!store.authenticate(a.rawToken);
+   if(a.managed){
+    if(req.headers.origin&&req.headers.origin!==origin)throw error(403,'요청 출처가 올바르지 않습니다.');
+    if(req.method==='GET'&&path==='/domain/api/session')return json(res,200,{id:a.id,managed:true,device:a.source});
+    if(req.method==='GET'&&path==='/domain/api/catalog')return json(res,200,{harness:harness.list(a.id),managed:true,device:a.source});
+    if(req.method==='POST'&&path==='/domain/api/logout'){store.db.prepare('DELETE FROM harness_clients WHERE hash=?').run(a.hash);return json(res,200,{ok:true});}
+    const match=path.split('/');
+    if(req.method!=='POST'||match.length!==6||match[3]!=='harness'||!/^hn-[a-z0-9-]{3,56}$/.test(match[4])||!['check','screen','input'].includes(match[5]))throw error(403,'이 기기 인증은 하네스 원격 탭에서만 사용할 수 있습니다.');
+   }
    if(path==='/domain/api/session'&&req.method==='GET')return json(res,200,{id:a.id,csrf:a.csrf});
    if(path==='/domain/api/note/inho-obsidian/open'&&req.method==='POST'){
     if(!secure||a.bearer||a.id!==archiveOwner)throw error(403,'기존 에이두 옵시디언은 소유 계정에서만 열 수 있습니다.');
@@ -184,8 +195,8 @@ export async function createApp(options={}){
     if(!store.controlAllowed(id))throw error(403,'이 기기의 화면 제어는 활성화되지 않았습니다.');
     let result;
     if(op==='screen')result=await harness.screen(id,a.hash);
-    else {const b=await body(req),action=cleanInput(b);if(!action)throw error(400,'지원하지 않는 입력입니다.');if(!store.authenticate(a.rawToken))throw error(401,'관리자 세션이 만료되었습니다.');result=await harness.input(id,a.hash,b.view,action);}
-    if(!store.authenticate(a.rawToken))throw error(401,'관리자 세션이 만료되었습니다.');
+    else {const b=await body(req),action=cleanInput(b);if(!action)throw error(400,'지원하지 않는 입력입니다.');if(!actorLive())throw error(401,'관리자 세션이 만료되었습니다.');result=await harness.input(id,a.hash,b.view,action);}
+    if(!actorLive())throw error(401,'관리자 세션이 만료되었습니다.');
     if(result?.stale)throw error(409,'화면을 다시 불러온 후 입력해 주세요.');
     if(result?.busy)throw error(429,'이전 화면 또는 입력을 아직 처리하고 있습니다.');
     if(!result)throw error(503,'Windows 화면 연결을 확인해 주세요.');
