@@ -127,7 +127,7 @@ export async function createApp(options={}){
     if(req.method==='GET'&&path==='/domain/api/catalog')return json(res,200,{harness:harness.list(a.id),managed:true,device:a.source});
     if(req.method==='POST'&&path==='/domain/api/logout'){store.db.prepare('DELETE FROM harness_clients WHERE hash=?').run(a.hash);return json(res,200,{ok:true});}
     const match=path.split('/');
-    const allowed=(req.method==='POST'&&['check','screen','input'].includes(match[5]))||(req.method==='GET'&&match[5]==='screen-stream');
+    const allowed=(req.method==='POST'&&['check','screen','input','studio'].includes(match[5]))||(req.method==='GET'&&match[5]==='screen-stream');
     if(!allowed||match.length!==6||match[3]!=='harness'||!/^hn-[a-z0-9-]{3,56}$/.test(match[4]))throw error(403,'이 기기 인증은 하네스 원격 탭에서만 사용할 수 있습니다.');
    }
    if(path==='/domain/api/session'&&req.method==='GET')return json(res,200,{id:a.id,csrf:a.csrf});
@@ -190,6 +190,31 @@ export async function createApp(options={}){
    const hm=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/check$/);
    if(req.method==='POST'&&hm){const d=store.harness(hm[1]);if(!d){const legacy=deviceDirectory(store,harness,tunnels,a.id).find(x=>x.legacy&&x.id===hm[1]);if(!legacy)throw error(404,'기기를 찾지 못했습니다.');if(!legacy.online)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,{id:legacy.id,online:true,legacy:true});}if(d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');const status=await harness.check(d.id);if(!status)throw error(503,'기기에 연결할 수 없습니다.');return json(res,200,status);}
    if(path==='/domain/api/sites'&&req.method==='POST'){const b=await body(req);const result=await mutate(()=>{if(store.sites(a.id).length>=30)throw error(429,'계정별 사이트는 30개까지 지원합니다.');const s=siteInput(b,a),id=randomUUID(),now=Date.now();store.db.prepare('INSERT INTO sites(id,owner,slug,title,content,kind,device,published,created_at,updated_at,browser_permissions) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,a.id,s.slug,s.title,s.content,s.kind,s.device,s.published,now,now,permissionsInput(b,s));return viewSite(store.site(id,a.id));});return json(res,201,result);}
+   const validStudioRequest=b=>{
+    if(!b||typeof b!=='object'||Array.isArray(b))return false;
+    const is=(...keys)=>Object.keys(b).length===keys.length+1&&keys.every(k=>Object.hasOwn(b,k));
+    const session=typeof b.session==='string'&&/^[a-f0-9]{12}$/.test(b.session);
+    switch(b.action){
+     case 'overview': case 'new': return is();
+     case 'history': return is('session','before')&&session&&(b.before===null||(Number.isSafeInteger(b.before)&&b.before>=0));
+     case 'prompt': return is('session','text')&&session&&typeof b.text==='string'&&b.text.trim().length>0&&b.text.length<=12000&&!b.text.trimStart().startsWith('/');
+     case 'job': return is('job')&&typeof b.job==='string'&&/^[a-f0-9]{32}$/.test(b.job);
+     case 'deployment': return is('slug','operation')&&typeof b.slug==='string'&&/^[a-z][a-z0-9-]{2,39}$/.test(b.slug)&&['start','stop','restart'].includes(b.operation);
+     default: return false;
+    }
+   };
+   const studio=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/studio$/);
+   if(req.method==='POST'&&studio){
+    const id=studio[1],d=store.harness(id);if(!d||d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');
+    if(!a.bearer&&!a.managed)throw error(403,'하네스 Studio에서 기기를 열어 주세요.');
+    const args=await body(req,65536);
+    if(!validStudioRequest(args))throw error(400,'지원하지 않는 원격 나래 요청입니다.');
+    if(!actorLive())throw error(401,'연결이 만료되었습니다.');
+    const response=await harness.studio(id,args.action,args);
+    if(!actorLive())throw error(401,'연결이 만료되었습니다.');
+    if(!response)throw error(503,'기기의 원격 나래 연결을 확인해 주세요. 작업 전송이 시간 초과되었다면 기록부터 확인해 주세요.');
+    return json(res,response.status,args.action==='overview'&&response.status===200?{...response.result,account:a.id}:response.result);
+   }
    const liveScreen=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/screen-stream$/);
    if(req.method==='GET'&&liveScreen){
     const id=liveScreen[1],d=store.harness(id);if(!d||d.owner!==a.id)throw error(404,'기기를 찾지 못했습니다.');

@@ -14,17 +14,24 @@ export class HarnessLinks {
  upgrade(req,socket,head){
   const token=String(req.headers.authorization||'').match(/^Bearer ([\w-]{43})$/)?.[1];
   const actor=this.store.harnessActor(token);if(!actor)throw Error('device credential required');
-  this.wss.handleUpgrade(req,socket,head,ws=>this.attach(ws,actor.device,token,req.headers['x-harness-protocol']==='2'));
+  const protocol=req.headers['x-harness-protocol'];
+  this.wss.handleUpgrade(req,socket,head,ws=>this.attach(ws,actor.device,token,protocol==='2'||protocol==='3',protocol==='3'));
  }
- attach(ws,device,token,streamProtocol=false){
+ attach(ws,device,token,streamProtocol=false,studioProtocol=false){
   const {id}=device;
-  const link={ws,token,live:true,pending:null,ready:false,streamReady:false,stream:null,views:new Map(),lastInput:0};
+  const link={ws,token,live:true,pending:null,studioReady:false,studioPending:new Map(),ready:false,streamReady:false,stream:null,views:new Map(),lastInput:0};
   ws.on('error',()=>ws.terminate());
   ws.on('pong',()=>{link.live=true;});
   ws.on('message',(raw,binary)=>{
    let m;try{if(binary)throw Error();m=JSON.parse(raw.toString());}catch{return ws.close(1008);}
    if(m?.t==='desktop-ready'&&!link.ready&&raw.length<100){link.ready=true;return;}
    if(m?.t==='desktop-stream-ready'&&streamProtocol&&!link.streamReady&&raw.length<100){link.streamReady=true;return;}
+   if(m?.t==='studio-ready'&&studioProtocol&&raw.length<100){link.studioReady=true;return;}
+   if(m?.t==='studio-result'&&studioProtocol){
+    const pending=link.studioPending.get(m.nonce);
+    if(pending)pending(Number.isInteger(m.status)&&[200,400,404,409,429,503].includes(m.status)&&m.result&&typeof m.result==='object'&&!Array.isArray(m.result)?{status:m.status,result:m.result}:null);
+    return;
+   }
    if(m?.t==='live-frame'||m?.t==='live-ended'){
     const s=link.stream;if(!s||m.lease!==s.lease)return;
     if(m.t==='live-ended'){s.close();return;}
@@ -42,14 +49,14 @@ export class HarnessLinks {
    else if(p.type==='screen'){p.finish(cleanFrame(m));}
    else p.finish({ok:true});
   });
-  ws.on('close',()=>{if(this.links.get(id)===link)this.links.delete(id);link.pending?.finish(null);link.stream?.close();});
+  ws.on('close',()=>{if(this.links.get(id)===link)this.links.delete(id);link.pending?.finish(null);link.stream?.close();for(const finish of link.studioPending.values())finish(null);});
   this.links.get(id)?.ws.terminate();this.links.set(id,link);
-  ws.send(JSON.stringify({t:'registered',id,...(streamProtocol?{liveScreen:true}:{})}));
+  ws.send(JSON.stringify({t:'registered',id,...(streamProtocol?{liveScreen:true}:{}),...(studioProtocol?{studio:true}:{})}));
  }
  list(owner){
   return this.store.db.prepare('SELECT d.id,d.label,d.port,c.id AS controls FROM harness_devices d LEFT JOIN harness_controls c ON c.id=d.id WHERE d.owner=? ORDER BY d.id').all(owner).map(({id,label,port,controls})=>{
    const link=this.links.get(id),online=link?.ws.readyState===WebSocket.OPEN;
-   return {id,label,port,online,...(controls?{control:!!(online&&link.ready),...(online&&link.streamReady?{live_screen:true}:{})}:{})};
+   return {id,label,port,online,...(controls?{control:!!(online&&link.ready),...(online&&link.streamReady?{live_screen:true}:{})}:{}),...(online&&link.studioReady?{studio:true}:{})};
   });
  }
  link(id){const l=this.links.get(id);return l&&l.ws.readyState===WebSocket.OPEN&&this.store.harnessActor(l.token)?l:null;}
@@ -65,6 +72,15 @@ export class HarnessLinks {
   return result;
  }
  check(id){return this.exchange(this.link(id),'check');}
+ studio(id,action,args){
+  const l=this.link(id);if(!l?.studioReady)return null;
+  if(l.studioPending.size>=4)return {status:429,result:{detail:'이 기기에 처리 중인 요청이 많습니다.'}};
+  return new Promise(resolve=>{
+   const nonce=randomUUID();const finish=result=>{clearTimeout(timer);l.studioPending.delete(nonce);resolve(result);};
+   const timer=setTimeout(()=>finish(null),11000).unref();l.studioPending.set(nonce,finish);
+   l.ws.send(JSON.stringify({t:'studio',nonce,action,args}),err=>{if(err)finish(null);});
+  });
+ }
  async screen(id,session){
   const l=this.link(id);if(!l?.ready||l.stream||!this.store.controlAllowed(id))return null;
   const frame=await this.exchange(l,'screen');

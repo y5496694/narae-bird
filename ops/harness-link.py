@@ -1,10 +1,12 @@
-"""Outbound, device-scoped Narae Bird status connector; never proxies HTTP."""
+"""Outbound device-scoped connector; only named Studio actions reach loopback."""
 import importlib.util
 import json
 import sys
 import threading
 import time
 import urllib.request
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 from pathlib import Path
 import websocket
@@ -75,17 +77,47 @@ class LiveDesktop:
                     pass
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def relay_studio(ws, cfg, nonce, args):
+    status,result=503,{'detail':'대상 Studio 응답이 없습니다. 다시 보내기 전에 기록을 확인해 주세요.'}
+    try:
+        request=urllib.request.Request(f"http://127.0.0.1:{int(cfg['port'])}/api/internal/remote-studio",
+            method='POST',data=json.dumps(args,ensure_ascii=False).encode(),headers={'Content-Type':'application/json','X-Harness-Device-Bridge':cfg['id'],'X-Harness-Device-Proof':cfg['token']})
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+        try:
+            response=opener.open(request,timeout=9)
+        except urllib.error.HTTPError as exc:
+            response=exc
+        with response:
+            raw=response.read(450001)
+            if response.status in (200,400,404,409,429,503) and len(raw)<=450000 and response.headers.get_content_type()=='application/json':
+                parsed=json.loads(raw)
+                if isinstance(parsed,dict):status,result=response.status,parsed
+    except (ValueError,OSError):
+        pass
+    packet=json.dumps({'t':'studio-result','nonce':nonce,'status':status,'result':result},ensure_ascii=False,separators=(',',':'))
+    if len(packet.encode())<=500000:ws.send(packet)
+
+
 def main(auth):
     delay = 1
     while True:
-        ws, stream = None, None
+        ws,stream,studio,slots=None,None,None,threading.BoundedSemaphore(4)
         try:
             cfg = json.loads(auth.read_text(encoding='utf-8-sig'))
-            ws = websocket.create_connection(BASE, header={'Authorization': 'Bearer ' + cfg['token'], 'X-Harness-Protocol': '2'}, suppress_origin=True, timeout=45, enable_multithread=True)
+            version='3' if cfg.get('studio') is True else '2'
+            ws = websocket.create_connection(BASE, header={'Authorization': 'Bearer ' + cfg['token'], 'X-Harness-Protocol': version}, suppress_origin=True, timeout=45, enable_multithread=True)
             hello = json.loads(ws.recv())
             if hello.get('t') != 'registered' or hello.get('id') != cfg['id']:
                 raise RuntimeError('wrong registration')
             desktop = load_desktop(cfg)
+            if version=='3' and hello.get('studio') is True:
+                studio=ThreadPoolExecutor(max_workers=4)
+                ws.send('{"t":"studio-ready"}')
             if desktop:
                 ws.send('{"t":"desktop-ready"}')
                 if hello.get('liveScreen') is True:
@@ -95,6 +127,13 @@ def main(auth):
             while True:
                 m = json.loads(ws.recv())
                 op, nonce = m.get('t'), m.get('nonce')
+                if studio and op=='studio' and isinstance(nonce,str) and len(nonce)==36:
+                    if not slots.acquire(blocking=False):
+                        ws.send(json.dumps({'t':'studio-result','nonce':nonce,'status':429,'result':{'detail':'요청이 너무 많습니다.'}}))
+                        continue
+                    work=studio.submit(relay_studio,ws,cfg,nonce,m.get('args'))
+                    work.add_done_callback(lambda _,sem=slots:sem.release())
+                    continue
                 if stream and op == 'live-start':
                     stream.start(m['lease'])
                     continue
@@ -121,6 +160,8 @@ def main(auth):
             if sys.stdout:
                 print(f'Bird link disconnected: {type(exc).__name__}', flush=True)
         finally:
+            if studio:
+                studio.shutdown(wait=False,cancel_futures=True)
             if stream:
                 stream.stop()
             if ws:
