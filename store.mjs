@@ -15,7 +15,8 @@ export function openStore(file){
  CREATE TABLE IF NOT EXISTS sites(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES admins(id),slug TEXT UNIQUE NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,kind TEXT NOT NULL,device TEXT NOT NULL DEFAULT '',published INTEGER NOT NULL DEFAULT 1,revision INTEGER NOT NULL DEFAULT 1,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(admin_id);
  CREATE TABLE IF NOT EXISTS harness_devices(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES admins(id),label TEXT NOT NULL,port INTEGER NOT NULL,hash TEXT UNIQUE NOT NULL,created_at INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS harness_controls(id TEXT PRIMARY KEY REFERENCES harness_devices(id) ON DELETE CASCADE);`);
+ CREATE TABLE IF NOT EXISTS harness_controls(id TEXT PRIMARY KEY REFERENCES harness_devices(id) ON DELETE CASCADE);
+ CREATE TABLE IF NOT EXISTS harness_clients(hash TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE REFERENCES harness_devices(id) ON DELETE CASCADE,expires INTEGER NOT NULL);`);
  if(!db.prepare('PRAGMA table_info(sites)').all().some(c=>c.name==='browser_permissions'))db.exec("ALTER TABLE sites ADD COLUMN browser_permissions TEXT NOT NULL DEFAULT '[]'");
  const publicDb=new DatabaseSync(file,{readOnly:true});
  return {
@@ -40,6 +41,17 @@ export function openStore(file){
   published(){return db.prepare('SELECT slug,title,content,kind FROM sites WHERE published=1 ORDER BY created_at').all();},
   site(id,owner){return db.prepare('SELECT * FROM sites WHERE id=? AND owner=?').get(id,owner);},
   bySlug(slug){return publicDb.prepare('SELECT * FROM sites WHERE slug=? AND published=1').get(slug);},
+  issueHarnessClient(owner,id){
+   if(!db.prepare('SELECT 1 FROM harness_devices d JOIN admins a ON a.id=d.owner AND a.enabled=1 WHERE d.id=? AND d.owner=?').get(id,owner))throw Error('Enabled device owner required');
+   const token=randomBytes(32).toString('base64url'),now=Date.now();
+   db.prepare('DELETE FROM harness_clients WHERE source=? AND expires<=?').run(id,now);
+   db.prepare('INSERT INTO harness_clients(hash,source,expires) VALUES (?,?,?)').run(digest(token),id,now+90*86400_000);
+   return token;
+  },
+  harnessClient(token){
+   if(!/^[A-Za-z0-9_-]{43}$/.test(token||''))return null;
+   return db.prepare('SELECT c.hash,c.source,d.owner AS id FROM harness_clients c JOIN harness_devices d ON d.id=c.source JOIN admins a ON a.id=d.owner AND a.enabled=1 WHERE c.hash=? AND c.expires>?').get(digest(token),Date.now())||null;
+  },
   close(){publicDb.close();db.close();}
  };
 }

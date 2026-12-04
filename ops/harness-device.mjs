@@ -7,6 +7,8 @@ const store=openStore(join(data,'admin.sqlite'));
 try{
  if(command==='register')process.stdout.write(store.enrollHarness(owner,id,label,Number(port))+'\n');
  else if(command==='revoke')process.stdout.write(String(store.db.prepare('DELETE FROM harness_devices WHERE id=? AND owner=?').run(id,owner).changes)+'\n');
+ else if(command==='client-issue')process.stdout.write(store.issueHarnessClient(owner,id)+String.fromCharCode(10));
+ else if(command==='client-revoke')process.stdout.write(String(store.db.prepare('DELETE FROM harness_clients WHERE source IN (SELECT id FROM harness_devices WHERE id=? AND owner=?)').run(id,owner).changes)+String.fromCharCode(10));
  else if(command==='control-on'||command==='control-off'){
   if(store.harness(id)?.owner!==owner)throw Error('Device owner mismatch');
   const sql=command==='control-on'?'INSERT OR IGNORE INTO harness_controls(id) VALUES(?)':'DELETE FROM harness_controls WHERE id=?';
