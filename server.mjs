@@ -10,6 +10,8 @@ import {Bird} from './bird.mjs';
 import {Tunnels} from './tunnels.mjs';
 import {HarnessLinks} from './harness-links.mjs';
 import {deviceDirectory} from './harness-directory.mjs';
+import {NoteCloud} from './note-cloud.mjs';
+import {NoteMcp,noteSlug} from './note-mcp.mjs';
 import {cleanInput} from './harness-control.mjs';
 import {normalizePermissions,storedPermissions,policy,renderTools,toolPath} from './site-permissions.mjs';
 
@@ -18,8 +20,9 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const error=(status,message)=>Object.assign(Error(message),{status});
 export async function createApp(options={}){
  const data=options.data||process.env.DATA_DIR||join(here,'data');mkdirSync(data,{recursive:true,mode:0o700});
- const store=openStore(join(data,'admin.sqlite')),bird=new Bird();
+ const store=openStore(join(data,'admin.sqlite')),bird=new Bird(),notes=new NoteCloud(store);
  const origin=options.origin||process.env.APP_ORIGIN||'https://aiedue.ddns.net';
+ const noteMcp=new NoteMcp(store,notes,origin);
  const secure=origin.startsWith('https:'),cookieName=secure?'__Secure-aiedue_admin':'aiedue_admin_qa';
  const routesFile=options.routesFile||process.env.ROUTES_FILE;
  const catalogFile=options.catalogFile||process.env.CATALOG_FILE||join(data,'catalog.json');
@@ -37,9 +40,10 @@ export async function createApp(options={}){
  function authenticate(req){const bearer=String(req.headers.authorization||'').match(/^Bearer (.+)$/);const rawToken=bearer?.[1]||String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.slice(cookieName.length+1);const a=store.authenticate(rawToken);return a?{...a,rawToken,bearer:!!bearer}:null;}
  function json(res,status,obj){res.writeHead(status,{'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(obj));}
  function requireActor(req){const a=authenticate(req);if(!a)throw error(401,'관리자 로그인이 필요합니다.');if(!['GET','HEAD','OPTIONS'].includes(req.method)){if(req.headers.origin&&req.headers.origin!==origin)throw error(403,'요청 출처가 올바르지 않습니다.');if(!a.bearer&&(!req.headers.origin||req.headers['x-csrf-token']!==a.csrf))throw error(403,'인증 확인이 필요합니다. 새로고침해 주세요.');}return a;}
- async function body(req){if(!String(req.headers['content-type']||'').startsWith('application/json'))throw error(415,'JSON 요청이 필요합니다.');let total=0,parts=[];for await(const b of req){total+=b.length;if(total>128*1024)throw error(413,'요청이 너무 큽니다.');parts.push(b);}try{return JSON.parse(Buffer.concat(parts).toString());}catch{throw error(400,'입력 형식이 올바르지 않습니다.');}}
- function writeRoutes(){if(process.env.DYNAMIC_FALLBACK==='1'||!routesFile)return;const paths=['/domain','/domain/*','/bird','/bird/*',...store.published().flatMap(s=>['/'+s.slug,'/'+s.slug+'/*'])];const text='@domainBird path '+paths.join(' ')+'\nhandle @domainBird {\n reverse_proxy 127.0.0.1:3099 {\n  flush_interval -1\n  transport http {\n   read_timeout 0\n   write_timeout 0\n  }\n }\n}\n';mkdirSync(dirname(routesFile),{recursive:true});writeFileSync(routesFile+'.next',text);renameSync(routesFile+'.next',routesFile);}
- async function mutate(fn){const work=queue.then(async()=>{store.db.exec('BEGIN IMMEDIATE');try{const result=fn();writeRoutes();await sync();store.db.exec('COMMIT');return result;}catch(e){store.db.exec('ROLLBACK');writeRoutes();try{await sync();}catch{}throw e;}});queue=work.catch(()=>{});return work;}
+ async function body(req,limit=128*1024){if(!String(req.headers['content-type']||'').startsWith('application/json'))throw error(415,'JSON 요청이 필요합니다.');let total=0,parts=[];for await(const b of req){total+=b.length;if(total>limit)throw error(413,'요청이 너무 큽니다.');parts.push(b);}try{return JSON.parse(Buffer.concat(parts).toString());}catch{throw error(400,'입력 형식이 올바르지 않습니다.');}}
+ function writeRoutes(){if(process.env.DYNAMIC_FALLBACK==='1'||!routesFile)return;const paths=['/domain','/domain/*','/bird','/bird/*','/.well-known/oauth-authorization-server/domain/note-oauth','/.well-known/oauth-protected-resource/domain/note/*',...store.published().flatMap(s=>['/'+s.slug,'/'+s.slug+'/*'])];const text='@domainBird path '+paths.join(' ')+'\nhandle @domainBird {\n reverse_proxy 127.0.0.1:3099 {\n  flush_interval -1\n  transport http {\n   read_timeout 0\n   write_timeout 0\n  }\n }\n}\n';mkdirSync(dirname(routesFile),{recursive:true});writeFileSync(routesFile+'.next',text);renameSync(routesFile+'.next',routesFile);}
+ function serialize(fn){const work=queue.then(fn);queue=work.catch(()=>{});return work;}
+ async function mutate(fn){return serialize(async()=>{store.db.exec('BEGIN IMMEDIATE');try{const result=fn();writeRoutes();await sync();store.db.exec('COMMIT');return result;}catch(e){store.db.exec('ROLLBACK');writeRoutes();try{await sync();}catch{}throw e;}});}
  function permissionsInput(b,s,old){
   const changed=old&&(old.kind!==s.kind||old.device!==s.device);
   const p=Object.hasOwn(b,'browserPermissions')?normalizePermissions(b.browserPermissions):changed?[]:storedPermissions(old);
@@ -63,6 +67,41 @@ export async function createApp(options={}){
  function siteInput(b,a,old){const slug=String(b.slug||'').replace(/^\/+|\/+$/g,'').toLowerCase();if(!/^[a-z][a-z0-9-]{2,39}$/.test(slug)||reserved().has(slug))throw error(400,'주소는 영문 소문자로 시작하는 3~40자 영문·숫자·하이픈이며, 기존 주소는 사용할 수 없습니다.');if(typeof b.title!=='string'||!b.title.trim()||b.title.length>100||typeof b.content!=='string'||b.content.length>20000)throw error(400,'제목(100자)과 내용(20,000자)을 확인해 주세요.');if(!['landing','proxy'].includes(b.kind))throw error(400,'사이트 형식이 올바르지 않습니다.');const device=String(b.device||'');if(b.kind==='proxy'&&!tunnels.list(a.id).some(d=>d.id===device)&&!(old?.device===device&&old?.kind==='proxy'))throw error(400,'이 계정에 연결된 Termux 기기를 선택해 주세요.');if(store.db.prepare('SELECT id FROM sites WHERE slug=? AND id<>?').get(slug,old?.id||''))throw error(409,'이미 사용 중인 주소입니다.');return {slug,title:b.title.trim(),content:b.content,kind:b.kind,device:b.kind==='proxy'?device:'',published:b.published===false?0:1};}
  async function handle(req,res){try{
   const url=new URL(req.url,'http://localhost'),path=url.pathname;
+  const discovery=path.match(new RegExp(`^(?:/\\.well-known/oauth-protected-resource/domain/note/(${noteSlug})/mcp|/domain/note/(${noteSlug})/mcp/\\.well-known/oauth-protected-resource)$`));
+  if(discovery&&req.method==='GET')return json(res,200,noteMcp.discovery(discovery[1]||discovery[2]));
+  if(['/domain/note-oauth/.well-known/oauth-authorization-server','/.well-known/oauth-authorization-server/domain/note-oauth'].includes(path)&&req.method==='GET')return json(res,200,noteMcp.metadata());
+  if(path==='/domain/note-oauth/register'&&req.method==='POST'){
+   const input=await body(req);
+   return await serialize(()=>json(res,201,noteMcp.register(input,String(req.headers['x-forwarded-for']||req.socket.remoteAddress).split(',')[0].trim())));
+  }
+  if(path==='/domain/note-oauth/authorize'&&req.method==='GET'){
+   res.writeHead(303,{Location:noteMcp.begin(url.searchParams),'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});return res.end();
+  }
+  if(path==='/domain/note-oauth/token'&&req.method==='POST'){
+   try{
+    if(!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))throw error(400,'invalid_request');
+    let n=0;const pieces=[];for await(const chunk of req){n+=chunk.length;if(n>16384)throw error(413,'invalid_request');pieces.push(chunk);}
+    return await serialize(()=>json(res,200,noteMcp.exchange(new URLSearchParams(Buffer.concat(pieces).toString('utf8')))));
+   }catch(e){if(!e.status)throw e;return json(res,e.status,{error:e.message==='invalid_grant'?'invalid_grant':'invalid_request'});}
+  }
+  const mcpPath=path.match(new RegExp(`^/domain/note/(${noteSlug})/mcp$`));
+  if(mcpPath){
+   if(req.headers.origin&&req.headers.origin!==origin)throw error(403,'Origin not allowed');
+   const slug=mcpPath[1],actor=noteMcp.auth(req.headers.authorization,slug);
+   if(!actor){res.setHeader('WWW-Authenticate',`Bearer resource_metadata="${origin}/domain/note/${slug}/mcp/.well-known/oauth-protected-resource", scope="notes:read"`);return json(res,401,{error:'invalid_token'});}
+   if(req.method!=='POST'){res.setHeader('Allow','POST');return json(res,405,{error:'Method not allowed'});}
+   const payload=await body(req, 2*1024*1024);
+   const current=noteMcp.auth(req.headers.authorization,slug);if(!current)return json(res,401,{error:'invalid_token'});
+   const result=await noteMcp.rpc(current,slug,payload,req.headers['mcp-protocol-version']);
+   if(result===null){res.writeHead(202,{'Cache-Control':'no-store'});return res.end();}
+   return json(res,200,result);
+  }
+  if(req.method==='GET'&&/^\/domain\/note(?:\/[a-z][a-z0-9-]{2,39})?\/?$/.test(path)){
+   res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});return res.end(readFileSync(join(here,'public/note.html')));
+  }
+  if(req.method==='GET'&&path==='/domain/assets/note.js'){
+   res.writeHead(200,{'Content-Type':'text/javascript;charset=utf-8','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});return res.end(readFileSync(join(here,'public/note.js')));
+  }
   const tools=path.match(/^\/domain\/permissions\/([a-z][a-z0-9-]{2,39})(\/status)?\/?$/);
   if(tools)return handleTools(req,res,tools);
   if(req.method==='GET'&&path==='/domain/api/health')return json(res,200,{ok:true,service:'aiedue-domain-bird',fileStorage:false});
@@ -76,6 +115,39 @@ export async function createApp(options={}){
   if(path.startsWith('/domain/api/')){
    const a=requireActor(req);
    if(path==='/domain/api/session'&&req.method==='GET')return json(res,200,{id:a.id,csrf:a.csrf});
+   if(path==='/domain/api/note'){
+    if(req.method==='GET'){const connections=notes.devices(a.id);return json(res,200,{connections,connection:connections.length===1?connections[0]:null});}
+    if(req.method==='POST'||req.method==='DELETE'){
+     const input=req.method==='POST'?await body(req):null;
+     return await serialize(()=>{
+      if(!store.authenticate(a.rawToken))throw error(401,'로그인 세션이 만료되었습니다.');
+      if(req.method==='POST')return json(res,201,notes.register(a.id,input));
+      const slug=url.searchParams.get('slug');if(!slug)throw error(400,'기기를 선택하세요.');
+      notes.delete(a.id,slug);return json(res,200,{ok:true});
+     });
+    }
+   }
+   const noteControl=path.match(new RegExp(`^/domain/api/note/(${noteSlug})/(keys|approval)$`));
+   if(noteControl){
+    const [,slug,action]=noteControl;
+    if(req.method==='GET')return json(res,200,action==='keys'?{keys:noteMcp.keys(a.id,slug)}:noteMcp.approval(a.id,slug,url.searchParams.get('id')));
+    if(req.method==='POST'||req.method==='DELETE'&&action==='keys'){
+     if(a.bearer)throw error(403,'브라우저에서 로그인한 후 관리해 주세요.');
+     const input=req.method==='POST'?await body(req):null;
+     return await serialize(()=>{
+      if(!store.authenticate(a.rawToken))throw error(401,'로그인 세션이 만료되었습니다.');
+      if(req.method==='DELETE'){noteMcp.revoke(a.id,slug,url.searchParams.get('id'));return json(res,200,{ok:true});}
+      if(action==='approval'&&!['approve','deny'].includes(input?.decision))throw error(400,'승인 여부를 선택하세요.');
+      return action==='keys'?json(res,201,noteMcp.issue(a.id,slug,input||{})):json(res,200,noteMcp.approval(a.id,slug,input?.id,input?.decision));
+     });
+    }
+   }
+   const nm=path.match(/^\/domain\/api\/note\/([a-z][a-z0-9-]{2,39})\/(list|read)$/);
+   if(nm&&req.method==='GET'){
+    const out=await notes.read(a.id,nm[1],nm[2],url.searchParams.get('path')||'');
+    if(!store.authenticate(a.rawToken))throw error(401,'로그인 세션이 만료되었습니다.');
+    return json(res,200,out);
+   }
    if(path==='/domain/api/logout'&&req.method==='POST'){store.revoke(a.rawToken);for(const o of bird.offers.values())if(o.source===a.hash||o.receiverSession===a.hash)bird.cancel(o,'logged-out');res.setHeader('Set-Cookie',`${cookieName}=; Path=/domain/api; Max-Age=0; HttpOnly; SameSite=Lax${secure?'; Secure':''}`);return json(res,200,{ok:true});}
    if(path==='/domain/api/catalog'&&req.method==='GET')return json(res,200,{existing:ownedCatalog(a.id),sites:store.sites(a.id).map(viewSite),devices:tunnels.list(a.id),harness:deviceDirectory(store,harness,tunnels,a.id),dnsMode:'path'});
    const hm=path.match(/^\/domain\/api\/harness\/(hn-[a-z0-9-]{3,56})\/check$/);
@@ -113,7 +185,7 @@ export async function createApp(options={}){
  }catch(e){if(res.headersSent){res.destroy();return;}if(!e.status)console.error('domain-bird request failed:',e.code||e.name);return json(res,e.status||500,{error:e.status?e.message:'처리하지 못했습니다. 오류 코드: EDGE_INTERNAL'});}}
  const server=http.createServer(handle);server.requestTimeout=0;server.headersTimeout=60_000;
  harness=new HarnessLinks(store);
- tunnels=new Tunnels(server,authenticate,origin,(...args)=>harness.upgrade(...args));writeRoutes();
- return {server,store,bird,tunnels,writeRoutes,async listen(port=Number(process.env.PORT||3099),host=process.env.HOST||'127.0.0.1'){await new Promise((resolve,reject)=>server.listen(port,host,resolve).once('error',reject));return server.address();},async close(){harness.close();tunnels.close();bird.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}};
+ tunnels=new Tunnels(server,authenticate,origin,(req,socket,head)=>req.url==='/domain/api/note/connect'?notes.upgrade(req,socket,head):harness.upgrade(req,socket,head));writeRoutes();
+ return {server,store,bird,tunnels,writeRoutes,async listen(port=Number(process.env.PORT||3099),host=process.env.HOST||'127.0.0.1'){await new Promise((resolve,reject)=>server.listen(port,host,resolve).once('error',reject));return server.address();},async close(){notes.close();harness.close();tunnels.close();bird.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const app=await createApp();await app.listen();console.log('Aiedue Domain/Bird ready');let stopping=false;for(const sig of ['SIGINT','SIGTERM'])process.on(sig,async()=>{if(stopping)return;stopping=true;await app.close();process.exit(0);});}
