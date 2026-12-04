@@ -18,9 +18,10 @@ test('note registration, account isolation, dedicated connector, offline and rev
  assert.equal((await call('note')).status,401);
  assert.equal((await fetch(base+'/domain/api/note',{method:'POST',headers:{Cookie:'aiedue_admin_qa='+a.token,'Content-Type':'application/json'},body:'{"slug":"my-note"}'})).status,403);
  const bind=await call('note',a.token,'POST',{slug:'my-note'});assert.equal(bind.status,201);const c=await bind.json();assert.equal(c.url,'/domain/note/my-note/');
- assert.equal((await call('note',a.token,'POST',{slug:'another-note'})).status,409);
+ assert.equal((await call('note',a.token,'POST',{slug:'another-note'})).status,201);
  assert.equal((await call('note',b.token,'POST',{slug:'my-note'})).status,409);
- assert.deepEqual(await (await call('note',b.token)).json(),{connection:null});
+ assert.deepEqual(await (await call('note',b.token)).json(),{connection:null,connections:[]});
+ assert.equal((await (await call('note',a.token)).json()).connections.length,2);
  assert.equal((await call('note/my-note/list',b.token)).status,404);
  assert.equal((await call('note/my-note/list',a.token)).status,503);
  assert.equal((await call('catalog',c.token)).status,401);
@@ -30,6 +31,6 @@ test('note registration, account isolation, dedicated connector, offline and rev
  assert.deepEqual(await (await call('note/my-note/list',a.token)).json(),{items:[{path:'folder/노트.md'}]});
  assert.equal((await (await call('note/my-note/read?'+new URLSearchParams({path:'folder/노트.md'}),a.token)).json()).text,'같은 계정의 실제 응답');
  assert.equal((await call('note/my-note/read',b.token)).status,404);
- const closing=once(ws,'close');assert.equal((await call('note',a.token,'DELETE')).status,200);await closing;
+ const closing=once(ws,'close');assert.equal((await call('note?slug=my-note',a.token,'DELETE')).status,200);await closing;
  assert.equal((await call('note/my-note/list',a.token)).status,404);
 });

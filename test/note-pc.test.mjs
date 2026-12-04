@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert c.post('/api/note',json={'path':'sample.md','text':'실제 PC SQLite 노트','new':True},headers=headers).status_code==204
     r=c.post('/api/cloud',json={'id':'owner@example.test','password':'owned-fixture-only','slug':'real-fixture'},headers=headers)
     assert r.status_code==201, r.json
+    assert c.post('/api/cloud',json={'mcpWrite':True},headers=headers).status_code==200
     for _ in range(80):
         if c.get('/api/cloud').json['online']:
             print('READY',flush=True)
@@ -48,4 +49,31 @@ with tempfile.TemporaryDirectory() as tmp:
  assert.equal((await request('note/real-fixture/list',other.token)).status,404);
  assert.deepEqual(await (await request('note/real-fixture/list',owner.token)).json(),{items:[{path:'sample.md'}]});
  assert.deepEqual(await (await request('note/real-fixture/read?path=sample.md',owner.token)).json(),{text:'실제 PC SQLite 노트'});
+ const origin='http://127.0.0.1', path='/domain/note/real-fixture/mcp', control='/domain/api/note/real-fixture';
+ const acts=(actor)=>({Cookie:`aiedue_admin_qa=${actor.token}`,Origin:origin,'X-CSRF-Token':actor.csrf,'Content-Type':'application/json'});
+ const send=(path,body,headers={},method='POST')=>fetch(base+path,{method,headers:{'Content-Type':'application/json',...headers},...(body===null?{}:{body:JSON.stringify(body)})});
+ assert.equal((await send(control+'/keys',{label:'other'},acts(other))).status,404);
+ assert.equal((await send(control+'/keys',{label:'no csrf'},{Cookie:`aiedue_admin_qa=${owner.token}`,Origin:origin})).status,403);
+ const ro=await (await send(control+'/keys',{label:'read fixture'},acts(owner))).json();
+ const rw=await (await send(control+'/keys',{label:'write fixture',scope:'notes:write'},acts(owner))).json();
+ const rpc=(token,method,params={})=>send(path,{jsonrpc:'2.0',id:1,method,params},token?{Authorization:`Bearer ${token}`}:{ });
+ const tool=async(token,name,args)=> (await (await rpc(token,'tools/call',{name,arguments:args})).json());
+ assert.equal((await rpc(null,'tools/list')).status,401);
+ assert.equal((await rpc(owner.token,'tools/list')).status,401);
+ assert.equal((await (await rpc(ro.access_token,'tools/list')).json()).result.tools.length,3);
+ assert.equal((await (await rpc(rw.access_token,'tools/list')).json()).result.tools.length,7);
+ const search=await tool(ro.access_token,'ok_search_docs',{query:'SQLite'});assert.deepEqual(search.result.structuredContent.items,[{path:'sample.md'}]);
+ assert.equal((await tool(ro.access_token,'ok_create_doc',{path:'write.md',content:'first'})).error.code,-32602);
+ assert.equal((await tool(rw.access_token,'ok_create_doc',{path:'../outside.md',content:'no'})).result.isError,true);
+ const create=await tool(rw.access_token,'ok_create_doc',{path:'write.md',content:'첫 줄\n'});const hash=create.result.structuredContent.sha256;
+ assert.match(hash,/^[0-9a-f]{64}$/);
+ assert.equal((await tool(rw.access_token,'ok_create_doc',{path:'write.md',content:'duplicate'})).result.structuredContent.status,409);
+ const append=await tool(rw.access_token,'ok_append_doc',{path:'write.md',content:'다음 줄',sha256:hash});
+ assert.match(append.result.structuredContent.sha256,/^[0-9a-f]{64}$/);
+ assert.equal((await tool(rw.access_token,'ok_read_doc',{path:'write.md'})).result.structuredContent.content,'첫 줄\n다음 줄');
+ assert.equal((await tool(rw.access_token,'ok_delete_doc',{path:'write.md',sha256:hash,confirm:true})).result.structuredContent.status,409);
+ const del=await tool(rw.access_token,'ok_delete_doc',{path:'write.md',sha256:append.result.structuredContent.sha256,confirm:true});assert.equal(del.result.structuredContent.trashed,true);
+ assert.equal((await tool(rw.access_token,'ok_read_doc',{path:'write.md'})).result.structuredContent.status,404);
+ assert.equal((await send(control+'/keys?id='+rw.id,null,acts(owner),'DELETE')).status,200);
+ assert.equal((await rpc(rw.access_token,'tools/list')).status,401);
 });
