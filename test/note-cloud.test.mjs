@@ -1,0 +1,35 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {WebSocket} from 'ws';
+import {createApp} from '../server.mjs';
+
+test('note registration, account isolation, dedicated connector, offline and revocation', async t=>{
+ const data=mkdtempSync(join(tmpdir(),'note-cloud-')),app=await createApp({data,origin:'http://127.0.0.1'});
+ t.after(async()=>{await app.close();rmSync(data,{recursive:true,force:true});});
+ const {port}=await app.listen(0),base=`http://127.0.0.1:${port}`;
+ await app.store.addAdmin('alice','demo-tenant-only');await app.store.addAdmin('other','demo-other-only');
+ const a=app.store.session('alice'),b=app.store.session('other');
+ const call=(path,token,method='GET',body)=>fetch(base+'/domain/api/'+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ const publicPage=await fetch(base+'/domain/note/my-note/');assert.equal(publicPage.status,200);assert.match(await publicPage.text(),/로그인/);
+ assert.equal((await call('note')).status,401);
+ assert.equal((await fetch(base+'/domain/api/note',{method:'POST',headers:{Cookie:'aiedue_admin_qa='+a.token,'Content-Type':'application/json'},body:'{"slug":"my-note"}'})).status,403);
+ const bind=await call('note',a.token,'POST',{slug:'my-note'});assert.equal(bind.status,201);const c=await bind.json();assert.equal(c.url,'/domain/note/my-note/');
+ assert.equal((await call('note',a.token,'POST',{slug:'another-note'})).status,409);
+ assert.equal((await call('note',b.token,'POST',{slug:'my-note'})).status,409);
+ assert.deepEqual(await (await call('note',b.token)).json(),{connection:null});
+ assert.equal((await call('note/my-note/list',b.token)).status,404);
+ assert.equal((await call('note/my-note/list',a.token)).status,503);
+ assert.equal((await call('catalog',c.token)).status,401);
+ const ws=new WebSocket(`ws://127.0.0.1:${port}/domain/api/note/connect`,{headers:{Authorization:'Bearer '+c.token}});t.after(()=>ws.terminate());
+ assert.deepEqual(JSON.parse((await once(ws,'message'))[0]),{kind:'ready',slug:'my-note'});
+ ws.on('message',raw=>{const p=JSON.parse(raw);assert.deepEqual(Object.keys(p).sort(),['id','op','path']);ws.send(JSON.stringify({id:p.id,ok:true,...(p.op==='read'?{text:'같은 계정의 실제 응답'}:{items:[{path:'folder/노트.md'}]})}));});
+ assert.deepEqual(await (await call('note/my-note/list',a.token)).json(),{items:[{path:'folder/노트.md'}]});
+ assert.equal((await (await call('note/my-note/read?'+new URLSearchParams({path:'folder/노트.md'}),a.token)).json()).text,'같은 계정의 실제 응답');
+ assert.equal((await call('note/my-note/read',b.token)).status,404);
+ const closing=once(ws,'close');assert.equal((await call('note',a.token,'DELETE')).status,200);await closing;
+ assert.equal((await call('note/my-note/list',a.token)).status,404);
+});
