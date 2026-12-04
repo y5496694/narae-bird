@@ -1,5 +1,6 @@
 'use strict';
 const el=id=>document.getElementById(id), slug=location.pathname.split('/').filter(Boolean)[2], approval=new URLSearchParams(location.search).get('approve');
+const archiveEntry='/domain/note/archive/inho/', archivePage=location.pathname===archiveEntry;
 let csrf='', selection=0, generation=0;
 function message(text){el('status').textContent=text;}
 async function req(path,body,method=body?'POST':'GET'){
@@ -31,7 +32,13 @@ async function start(){
  reset();const epoch=generation;
  try{
   const a=await req('session');if(epoch!==generation)return;csrf=a.csrf;el('login').hidden=true;el('logout').hidden=false;el('reload').hidden=false;
-  const {connections}=await req('note');if(epoch!==generation)return;
+  const {connections,archive}=await req('note');if(epoch!==generation)return;
+  if(archivePage){
+   if(archive!==archiveEntry){message('기존 에이두 옵시디언은 소유 계정에서만 열 수 있습니다.');return;}
+   message('기존 에이두 옵시디언을 여는 중…');await req('note/inho-obsidian/open',{});
+   if(epoch===generation)location.replace('/open-knowledge/?legacy=1');return;
+  }
+  if(archive===archiveEntry&&!approval){const link=node('a','기존 에이두 옵시디언 열기');link.href=archiveEntry;const row=node('p','');row.append(link);el('devices').append(row);}
   const device=connections.find(d=>d.slug===slug);
   if(slug&&!device){message('내 계정에 연결된 나래 노트 주소가 아닙니다.');return;}
   if(!connections.length){message('아직 연결된 PC가 없습니다. PC의 나래 노트에서 ‘클라우드 연결’을 선택하세요.');return;}

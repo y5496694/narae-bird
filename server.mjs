@@ -19,6 +19,8 @@ import {normalizePermissions,storedPermissions,policy,renderTools,toolPath} from
 const here=dirname(fileURLToPath(import.meta.url)),exec=promisify(execFile);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const error=(status,message)=>Object.assign(Error(message),{status});
+const archiveOwner='y5496694@gmail.com',archiveEntry='/domain/note/archive/inho/';
+const archiveClear='ok_bird_archive=; HttpOnly; Secure; SameSite=Lax; Path=/open-knowledge; Max-Age=0';
 export async function createApp(options={}){
  const data=options.data||process.env.DATA_DIR||join(here,'data');mkdirSync(data,{recursive:true,mode:0o700});
  const store=openStore(join(data,'admin.sqlite')),bird=new Bird(),notes=new NoteCloud(store);
@@ -97,7 +99,8 @@ export async function createApp(options={}){
    if(result===null){res.writeHead(202,{'Cache-Control':'no-store'});return res.end();}
    return json(res,200,result);
   }
-  if(req.method==='GET'&&/^\/domain\/note(?:\/[a-z][a-z0-9-]{2,39})?\/?$/.test(path)){
+  if(req.method==='GET'&&path===archiveEntry.slice(0,-1)){res.writeHead(308,{Location:archiveEntry,'Cache-Control':'no-store'});return res.end();}
+  if(req.method==='GET'&&(path===archiveEntry||/^\/domain\/note(?:\/[a-z][a-z0-9-]{2,39})?\/?$/.test(path))){
    res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});return res.end(readFileSync(join(here,'public/note.html')));
   }
   if(req.method==='GET'&&path==='/domain/assets/note.js'){
@@ -111,13 +114,20 @@ export async function createApp(options={}){
    if(req.headers.origin&&req.headers.origin!==origin)throw error(403,'요청 출처가 올바르지 않습니다.');const b=await body(req);const id=String(b.id||'').trim().toLowerCase();const ip=String(req.headers['x-forwarded-for']||req.socket.remoteAddress).split(',')[0].trim();const key=ip+':'+id;const now=Date.now();for(const [k,v] of attempts)if(v.expires<now)attempts.delete(k);if(attempts.size>5000)throw error(429,'잠시 뒤 다시 시도해 주세요.');const attempt=attempts.get(key)||{n:0,expires:now+15*60_000};if(attempt.n>=10)throw error(429,'로그인 시도가 많습니다. 15분 뒤 다시 시도해 주세요.');attempt.n++;attempts.set(key,attempt);
    let valid=typeof b.password==='string'&&b.password.length<=512&&await store.verify(id,b.password);
    if(!valid&&process.env.LEGACY_LOGIN_URL&&id.includes('@')){const r=await fetch(process.env.LEGACY_LOGIN_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:id,password:b.password}),signal:AbortSignal.timeout(10000)});const legacy=await r.json();if(r.ok&&legacy.user?.role==='admin'){if(!store.db.prepare('SELECT id FROM admins WHERE id=?').get(id))store.addAdminHash(id,await passwordHash(randomBytes(48).toString('hex')));valid=true;}}
-   if(!valid)throw error(401,'아이디 또는 비밀번호를 확인해 주세요.');attempts.delete(key);const session=store.session(id);res.setHeader('Set-Cookie',`${cookieName}=${session.token}; Path=/domain/api; Max-Age=2592000; HttpOnly; SameSite=Lax${secure?'; Secure':''}`);return json(res,200,{id,csrf:session.csrf,...(req.headers['x-client']==='termux'?{token:session.token}:{})});
+   if(!valid)throw error(401,'아이디 또는 비밀번호를 확인해 주세요.');attempts.delete(key);const session=store.session(id);res.setHeader('Set-Cookie',[`${cookieName}=${session.token}; Path=/domain/api; Max-Age=2592000; HttpOnly; SameSite=Lax${secure?'; Secure':''}`,archiveClear]);return json(res,200,{id,csrf:session.csrf,...(req.headers['x-client']==='termux'?{token:session.token}:{})});
   }
   if(path.startsWith('/domain/api/')){
    const a=requireActor(req);
    if(path==='/domain/api/session'&&req.method==='GET')return json(res,200,{id:a.id,csrf:a.csrf});
+   if(path==='/domain/api/note/inho-obsidian/open'&&req.method==='POST'){
+    if(!secure||a.bearer||a.id!==archiveOwner)throw error(403,'기존 에이두 옵시디언은 소유 계정에서만 열 수 있습니다.');
+    const upstream=await fetch(options.archiveGateway||'http://127.0.0.1:3060/_internal/inho-obsidian/activate',{method:'POST',headers:{'X-Note-Owner-Session':a.hash},redirect:'error',signal:AbortSignal.timeout(3000)}).catch(()=>null);
+    const cookie=upstream?.headers.get('set-cookie');
+    if(upstream?.status!==204||!/^ok_bird_archive=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Lax; Path=\/open-knowledge; Max-Age=28800$/.test(cookie||''))throw error(503,'기존 에이두 옵시디언 연결을 열지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+    res.setHeader('Set-Cookie',cookie);return json(res,200,{ok:true});
+   }
    if(path==='/domain/api/note'){
-    if(req.method==='GET'){const connections=notes.devices(a.id);return json(res,200,{connections,connection:connections.length===1?connections[0]:null});}
+    if(req.method==='GET'){const connections=notes.devices(a.id);return json(res,200,{connections,connection:connections.length===1?connections[0]:null,...(secure&&!a.bearer&&a.id===archiveOwner?{archive:archiveEntry}:{})});}
     if(req.method==='POST'||req.method==='DELETE'){
      const input=req.method==='POST'?await body(req):null;
      return await serialize(()=>{
@@ -149,7 +159,7 @@ export async function createApp(options={}){
     if(!store.authenticate(a.rawToken))throw error(401,'로그인 세션이 만료되었습니다.');
     return json(res,200,out);
    }
-   if(path==='/domain/api/logout'&&req.method==='POST'){store.revoke(a.rawToken);for(const o of bird.offers.values())if(o.source===a.hash||o.receiverSession===a.hash)bird.cancel(o,'logged-out');res.setHeader('Set-Cookie',`${cookieName}=; Path=/domain/api; Max-Age=0; HttpOnly; SameSite=Lax${secure?'; Secure':''}`);return json(res,200,{ok:true});}
+   if(path==='/domain/api/logout'&&req.method==='POST'){store.revoke(a.rawToken);for(const o of bird.offers.values())if(o.source===a.hash||o.receiverSession===a.hash)bird.cancel(o,'logged-out');res.setHeader('Set-Cookie',[`${cookieName}=; Path=/domain/api; Max-Age=0; HttpOnly; SameSite=Lax${secure?'; Secure':''}`,archiveClear]);return json(res,200,{ok:true});}
    if(path==='/domain/api/catalog'&&req.method==='GET')return json(res,200,{existing:ownedCatalog(a.id),sites:store.sites(a.id).map(viewSite),devices:tunnels.list(a.id),harness:deviceDirectory(store,harness,tunnels,a.id),dnsMode:'path'});
    const launcher=path.match(/^\/domain\/api\/harness\/(hn-legacy-[a-f0-9]{32})\/launch$/);
    if(launcher&&req.method==='POST'){
