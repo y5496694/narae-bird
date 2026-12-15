@@ -10,7 +10,7 @@ import {createApp} from '../server.mjs';
 const id='11111111-1111-4111-8111-111111111111',origin='https://aiedue.example.test';
 const site={slug:'narae-articulation',title:'나래 조음 사이트 <script>',content:'fixture',kind:'proxy',device:'fixture-device',published:true};
 const tool='/domain/permissions/'+site.slug;
-test('migration, committed owner-only settings, trusted HTTPS tools and unchanged public sandbox',async t=>{
+test('migration, committed owner-only settings, trusted HTTPS tools and game input in an isolated public sandbox',async t=>{
  const data=mkdtempSync(join(tmpdir(),'narae-permission-'));
  const db=new DatabaseSync(join(data,'admin.sqlite'));
  db.exec(`CREATE TABLE admins(id TEXT PRIMARY KEY,password_hash TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at INTEGER NOT NULL);
@@ -49,7 +49,16 @@ test('migration, committed owner-only settings, trusted HTTPS tools and unchange
  const doc=await get(tool);assert.equal(doc.status,200);assert.match(doc.headers.get('permissions-policy'),/^microphone=\(self\), camera=\(\), geolocation=\(\), display-capture=\(\)/);assert.match(doc.headers.get('content-security-policy'),/frame-ancestors 'none'/);assert.equal(doc.headers.get('cache-control'),'no-store');assert.equal(doc.headers.get('access-control-allow-origin'),null);
  const html=await doc.text();assert.match(html,/data-feature="microphone"/);assert.doesNotMatch(html,/data-feature="camera"/);assert.match(html,/&lt;script&gt;/);
  const status=await (await get(tool+'/status')).json();assert.deepEqual(Object.keys(status),['version','permissions']);assert.deepEqual(status.permissions,['microphone']);
- for(const slug of [site.slug,'other-site']){const publicResponse=await get('/'+slug+'/');assert.equal(publicResponse.status,200);assert.doesNotMatch(publicResponse.headers.get('content-security-policy'),/allow-same-origin/);assert.match(publicResponse.headers.get('permissions-policy'),/^microphone=\(\), camera=\(\)/);assert.equal(publicResponse.headers.get('set-cookie'),null);}
+ for(const slug of [site.slug,'other-site']){
+  const publicResponse=await get('/'+slug+'/');
+  assert.equal(publicResponse.status,200);
+  const csp=publicResponse.headers.get('content-security-policy');
+  const [sandbox,ancestors]=csp.split('; ');
+  assert.deepEqual(new Set(sandbox.split(' ')),new Set(['sandbox','allow-scripts','allow-forms','allow-downloads','allow-pointer-lock','allow-orientation-lock']));
+  assert.equal(ancestors,"frame-ancestors 'self'");
+  assert.match(publicResponse.headers.get('permissions-policy'),/^microphone=\(\), camera=\(\)/);
+  assert.equal(publicResponse.headers.get('set-cookie'),null);
+ }
  assert.equal((await get('/domain/permissions/other-site')).status,404);
  assert.equal((await get('/domain/api/session')).status,401);
  assert.equal((await fetch(base+tool,{method:'POST'})).status,404);
