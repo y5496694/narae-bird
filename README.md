@@ -121,6 +121,7 @@ python bird.py connect --port 8080 --label my-device
 - 외부 `/my-site/api` → 기기의 `/api`. 앱의 절대경로 자원은 base path를 `/my-site/`로 맞춰야 합니다.
 - 요청당 최대 16MiB, 기기당 최대 8개 동시 HTTP 요청. 큰 파일은 버드를 사용하세요.
 - 관리자 Cookie·Authorization·Set-Cookie를 기기 서버와 공유하지 않으며 응답에 CSP sandbox를 적용합니다.
+- 기존·신규 중계 게임에서는 클릭 이벤트 안에서 `canvas.requestPointerLock()`을 호출할 수 있습니다. Esc로 해제하고 다시 클릭해 잠급니다. 화면 방향 잠금도 허용하며, 지원 기기와 전체화면 조건은 브라우저에 따릅니다. 별도 iframe으로 감싸면 상위 sandbox에서도 해당 기능을 허용해야 합니다.
 - 동일출처 브라우저 저장소·쿠키 인증이 필요한 앱과 앱 자체 WebSocket 업그레이드는 현재 지원하지 않습니다.
 - 연결 해제 시 503을 반환하고 커넥터는 자동 재연결합니다. 로컬 서버 자체를 생성하거나 자동시작 설정을 바꾸지는 않습니다.
 - Android 절전·백그라운드 제한은 별도입니다. 필요하면 `termux-wake-lock`을 사용하세요.

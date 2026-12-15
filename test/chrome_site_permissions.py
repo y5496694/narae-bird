@@ -65,18 +65,43 @@ def test(page, cdp, origin, output):
     for route in ('/legacy-proxy/', '/narae-articulation/'):
         page.goto(origin + route)
         assert page.evaluate('self.origin') == 'null'
+        # A real click must be able to lock inside an opaque connector document.
+        page.evaluate('''() => {
+            const canvas = document.body.appendChild(document.createElement('canvas'));
+            canvas.onclick = () => canvas.requestPointerLock();
+            document.onpointerlockerror = () => { window.lockFailed = true; };
+            document.onmousemove = e => {
+                if (document.pointerLockElement === canvas && (e.movementX || e.movementY))
+                    window.relativeMotion = true;
+            };
+        }''')
+        page.locator('canvas').click()
+        page.wait_for_function('window.lockFailed || document.pointerLockElement')
+        assert page.evaluate("document.pointerLockElement === document.querySelector('canvas')")
+        page.mouse.move(50, 45, steps=3)
+        page.wait_for_function('window.relativeMotion')
+        page.evaluate('document.exitPointerLock()')
+        page.wait_for_function('document.pointerLockElement === null')
         page.locator('#record').click()
         assert page.wait_for_function('window.result').json_value() in ('NotAllowedError','SecurityError','TypeError')
     assert page.goto(origin + '/domain/permissions/legacy-proxy').status == 404
     page.goto(origin + TOOLS)
     expect(page.get_by_role('button', name='마이크 녹음', exact=True)).to_be_enabled()
     assert page.evaluate("()=>fetch('/domain/api/session').then(()=>false,()=>true)")
-    session = page.request.get(origin + '/domain/api/session').json()
+    # Let Chrome resolve *.localhost even on hosts where Node's DNS cannot.
+    admin = page.context.new_page()
+    admin.goto(origin + '/domain')
     body = {name: site[name] for name in ('revision', 'slug', 'title', 'content', 'kind', 'device')}
-    response = page.request.put(origin + '/domain/api/sites/' + site['id'],
-                                headers={'Origin': origin, 'X-CSRF-Token': session['csrf']},
-                                data={**body, 'browserPermissions': []})
-    assert response.ok, response.text()
+    status = admin.evaluate('''async ({id, body}) => {
+        const {csrf} = await (await fetch('/domain/api/session')).json();
+        const response = await fetch('/domain/api/sites/' + id, {
+            method: 'PUT', headers: {'Content-Type':'application/json', 'X-CSRF-Token':csrf},
+            body: JSON.stringify({...body, browserPermissions: []})
+        });
+        return response.status;
+    }''', {'id': site['id'], 'body': body})
+    admin.close()
+    assert status == 200, status
     expect(page.get_by_role('button', name='마이크 녹음', exact=True)).to_be_disabled(timeout=6500)
     assert page.reload().status == 404
     assert not errors, errors
