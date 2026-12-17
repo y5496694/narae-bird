@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>나래 계정 발급 · 에이두</title><link rel="stylesheet" href="/domain/assets/account.css"><script defer src="/domain/assets/account.js"></script></head>
+<body><header><div class="bar"><a class="brand" href="/domain/account/" aria-label="나래 계정 홈"><svg aria-hidden="true" width="33" height="33" viewBox="0 0 36 36"><rect width="36" height="36" rx="12" fill="#3452cb"/><path d="M6 12Q18 14 22 26Q12 25 6 12" fill="#8ee4dc"/><path d="M13 11Q23 12 30 7Q29 17 22 23Q20 17 13 11" fill="white"/></svg>나래 계정</a>
+<nav><a href="/domain/">도메인</a><a href="/appstore/">앱스토어</a><button id="signout" class="plain" hidden>로그아웃</button></nav></div></header>
+<main><div id="feedback" role="status" aria-live="polite">계정을 확인하고 있어요.</div>
+<section id="guest" class="split" hidden>
+ <div class="intro"><span class="tag">NARAE ACCOUNT</span><h1>나래 계정 발급</h1><p>계정 하나로 내 사이트를 연결하고<br>앱스토어에 직접 만든 앱을 올려 보세요.</p>
+ <ol><li><b>회원가입 신청</b><span>계정명은 사이트 주소와 앱 게시자 이름으로 쓰여요.</span></li><li><b>관리자 승인</b><span>관리자가 신청 내용을 확인한 후 계정을 발급해요.</span></li><li><b>나래 로그인</b><span>신청한 계정명과 비밀번호로 시작하세요.</span></li></ol>
+ <div class="sample">내 사이트 주소 예시<strong id="sample">/계정명/주제/</strong></div></div>
+ <div class="panel"><div class="tabs"><a href="#apply" id="applyTab">회원가입 신청</a><a href="#login" id="loginTab">로그인</a></div>
+ <form id="apply" method="post" hidden><div id="applyFields"></div>
+ <details><summary>개인정보 수집 및 이용 안내</summary><p>계정 심사와 운영을 위해 이름, 계정명, 이메일과 단방향 해시로 처리한 비밀번호를 저장합니다. 미승인 신청은 30일 후 자동 정리하며 반려 시 신청 정보를 삭제합니다. 승인 후에는 계정 유지 기간 동안 보관합니다. 동의를 거부하면 신청할 수 없습니다.</p></details>
+ <label class="agree"><input type="checkbox" required> 개인정보 수집·이용에 동의합니다.</label>
+ <button>회원가입 신청하기</button></form>
+ <form id="login" method="post" hidden><h2>나래 계정 로그인</h2><p>일반 회원과 관리자 모두 여기에서 로그인하세요. 기존 에이두 관리자는 사용하던 계정 그대로 로그인할 수 있어요.</p>
+ <label>계정명 또는 관리자 이메일<input name="id" required maxlength="100" autocomplete="username" autocapitalize="none"></label>
+ <label>비밀번호<input name="password" type="password" required maxlength="512" autocomplete="current-password"></label>
+ <button>로그인</button><small>공용 기기라면 사용 후 꼭 로그아웃하세요.</small></form></div>
+</section>
+<section id="signed" hidden><span class="tag" id="badge"></span><h1 id="heading"></h1><p id="who"></p>
+ <div id="member" hidden class="split"><div class="panel"><h2>내 사이트 주소</h2><p>주제만 입력하면 계정명이 자동으로 붙어요.</p><strong id="prefix"></strong><a class="go" href="/domain/">도메인 연결하기 →</a><a class="go" href="/appstore/#publish">앱스토어에 앱 등록하기 →</a><a class="go" href="/bird/">나래 버드 열기 →</a></div>
+ <form class="panel" id="change" method="post"><h2>비밀번호 변경</h2><label>현재 비밀번호<input type="password" name="current" required maxlength="128" autocomplete="current-password"></label><div id="changeFields"></div><button>변경하고 다시 로그인</button></form></div>
+ <div id="admin" hidden><div class="tools"><button id="create">+ 일반 계정 직접 생성</button><button id="refresh" class="plain">새로고침</button><input type="search" id="search" placeholder="이름 · 계정명 · 이메일 검색" aria-label="계정 검색"></div>
+ <section class="panel"><h2>승인 대기 <span class="count" id="pendingCount"></span></h2><p>이메일은 신청자가 입력한 정보예요. 본인 여부를 확인한 뒤 승인하세요.</p><div id="pending"></div></section>
+ <section class="panel"><h2>일반 계정 <span class="count" id="memberCount"></span></h2><div id="members"></div></section></div>
+</section></main>
+<dialog id="modal" aria-labelledby="dialogTitle"><form method="post" id="edit"><h2 id="dialogTitle"></h2><p id="context"></p><div id="editFields"></div><div id="issue" role="alert"></div><div class="tools"><button id="cancel" class="plain" type="button">취소</button><button id="save">저장</button></div></form></dialog>
+<template id="person"><label>이름<input required maxlength="60" name="name" autocomplete="name" placeholder="홍길동"></label><label>계정명<input required name="id" maxlength="40" pattern="[a-z][a-z0-9\-]{2,39}" autocomplete="username" autocapitalize="none" placeholder="hong"><small>영문 소문자로 시작하는 소문자·숫자·하이픈 3~40자</small></label><label>이메일<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@example.com"></label></template>
+<template id="passwords"><label>비밀번호<input type="password" name="password" required minlength="10" maxlength="128" autocomplete="new-password" placeholder="10~128자"></label><label>비밀번호 확인<input type="password" name="confirm" required minlength="10" maxlength="128" autocomplete="new-password" placeholder="같은 비밀번호를 한 번 더 입력하세요"></label></template>
+<noscript>계정 서비스를 이용하려면 자바스크립트를 켜 주세요.</noscript></body></html>

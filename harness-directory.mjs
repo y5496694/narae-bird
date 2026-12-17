@@ -1,7 +1,7 @@
 // Discovery of old Harness Remote ON records must never turn a public proxy into a private device credential.
 const TITLE='하네스 나래 원격 - ';
 const MARKER='하네스 나래 원격 제어 엔드포인트 (동일 관리자 전용)';
-export const slugPattern=/^[a-z][a-z0-9-]{2,39}$/;
+export const slugPattern=/^(?:[a-z][a-z0-9-]{2,39}\/)?[a-z][a-z0-9-]{2,39}$/;
 const uuidPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const legacyId=s=>'hn-legacy-'+s.id.replaceAll('-','');
 export function isLegacy(s){return s.kind==='proxy'&&s.published===1&&s.title.startsWith(TITLE)&&s.title.length>TITLE.length&&s.content===MARKER&&slugPattern.test(s.slug)&&uuidPattern.test(s.device)&&uuidPattern.test(s.id);}

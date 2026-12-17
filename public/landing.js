@@ -139,7 +139,7 @@
         if (!Array.isArray(body.sites)) throw Error('invalid sites');
         const seen = new Set();
         sites = body.sites.filter(s => {
-          if (!s || typeof s.slug !== 'string' || !/^[a-z][a-z0-9-]{2,39}$/.test(s.slug) || typeof s.title !== 'string' || typeof s.content !== 'string' || seen.has(s.slug)) return false;
+          if (!s || typeof s.slug !== 'string' || !/^(?:[a-z][a-z0-9-]{2,39}\/)?[a-z][a-z0-9-]{2,39}$/.test(s.slug) || typeof s.title !== 'string' || typeof s.content !== 'string' || seen.has(s.slug)) return false;
           seen.add(s.slug);
           return true;
         });
